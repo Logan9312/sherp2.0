@@ -8,33 +8,7 @@ import discord
 
 from cogs import message_board as message_board_module
 from cogs.starboard import Starboard
-
-
-class FakeChannel:
-    mention = "#general"
-
-    def __init__(self, nsfw=False, channel_id=456):
-        self._nsfw = nsfw
-        self.id = channel_id
-        self.send = AsyncMock()
-
-    def is_nsfw(self):
-        return self._nsfw
-
-
-class FakeBot:
-    def __init__(self, emojis=None):
-        self._emojis = emojis or {}
-
-    def get_channel(self, _channel_id):
-        return SimpleNamespace()
-
-    def get_emoji(self, emoji_id):
-        return self._emojis.get(emoji_id)
-
-
-def make_bot(emojis=None) -> discord.Client:
-    return cast(discord.Client, FakeBot(emojis))
+from tests.fakes import FakeChannel, make_bot, make_forbidden
 
 
 def make_user() -> discord.User:
@@ -59,14 +33,6 @@ def make_reaction(
     count, emoji="<:OnPhone:1062142401973588039>", channel=None, reactions=None
 ) -> discord.Reaction:
     return cast(discord.Reaction, make_reaction_ns(count, emoji, channel, reactions))
-
-
-def make_forbidden():
-    response = SimpleNamespace(status=403, reason="Forbidden")
-    return discord.Forbidden(
-        cast(Any, response),
-        {"code": 50013, "message": "Missing Permissions"},
-    )
 
 
 def test_starboard_requires_three_matching_reactions_before_posting():

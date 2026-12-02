@@ -1,27 +1,32 @@
-from .schedubuddy import setup_schedule_buddy
-from .kattis import setup_kattis
-from .misc import setup_misc_cog
-from .snipe import setup_snipe
-from .course_info import setup_course_info
-from .starboard import setup_starboard
-from .wallofshame import setup_wall_of_shame
-from .faq import setup_faq
-from .sherpmail import setup_SherpMailbox_cog
-from .ship import setup_ship
-from .leaderboard import setup_leaderboard
-from .helpers.board_store import open_board_store
-
-
 import asyncio
+import logging
+from typing import Any
+
 from aiohttp import ClientSession
 
+from .course_info import setup_course_info
+from .faq import setup_faq
+from .helpers.board_store import open_board_store
+from .kattis import setup_kattis
+from .leaderboard import setup_leaderboard
+from .misc import setup_misc_cog
+from .sherpmail import setup_SherpMailbox_cog
+from .ship import setup_ship
+from .snipe import setup_snipe
+from .starboard import setup_starboard
+from .wallofshame import setup_wall_of_shame
 
-async def setup_all_cogs(bot, guilds, client=None):
-    if not client:
+logger = logging.getLogger(__name__)
+_UNSET: Any = object()
+
+
+async def setup_all_cogs(bot, guilds, client=None, board_store: Any = _UNSET):
+    if client is None:
         client = ClientSession()
-    board_store = open_board_store()
+    if board_store is _UNSET:
+        board_store = open_board_store()
+
     results = await asyncio.gather(
-        setup_schedule_buddy(bot, guilds, client),
         setup_kattis(bot, guilds),
         setup_misc_cog(bot, guilds),
         setup_snipe(bot, guilds, client),
@@ -36,4 +41,4 @@ async def setup_all_cogs(bot, guilds, client=None):
     )
     for result in results:
         if isinstance(result, Exception):
-            print(f"Error loading cog: {result}")
+            logger.error("Error loading cog: %s", result, exc_info=result)

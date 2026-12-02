@@ -1,5 +1,12 @@
+from functools import lru_cache
+from math import ceil, floor
+from pathlib import Path
+
 from PIL import Image, ImageDraw, ImageFont
-from math import floor, ceil
+
+_HELPERS_DIR = Path(__file__).resolve().parent
+_FONT_PATH = _HELPERS_DIR / "fonts" / "tahoma.ttf"
+_BOILERPLATE_PATH = _HELPERS_DIR / "boilerplate_full.png"
 
 RED = (255, 153, 153)
 YELLOW = (255, 255, 153)
@@ -32,11 +39,14 @@ color_scheme = (
 )
 day_lookup = {"U": 0, "M": 1, "T": 2, "W": 3, "R": 4, "F": 5, "S": 6}
 
-__draw_sched_font = ImageFont.truetype("cogs/helpers/fonts/tahoma.ttf", 19)
+
+@lru_cache(maxsize=1)
+def _get_font() -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(_FONT_PATH), 19)
 
 
 def get_text_width(text: str) -> float:
-    left, _, right, _ = __draw_sched_font.getbbox(text)
+    left, _, right, _ = _get_font().getbbox(text)
     return right - left
 
 
@@ -94,7 +104,7 @@ def get_draw_text(course_class, location=""):
 
 def draw_schedule(sched):
     sched = sorted(sched, key=lambda x: x["objects"]["course"])
-    image = Image.open("cogs/helpers/boilerplate_full.png")
+    image = Image.open(_BOILERPLATE_PATH)
     draw = ImageDraw.Draw(image)
     min_y = 2147483647
     max_y = -2147483648
@@ -146,7 +156,7 @@ def draw_schedule(sched):
                     (r_x0 + 4, r_y0 + 2),
                     get_draw_text(course_class, location=location),
                     (0, 0, 0),
-                    font=__draw_sched_font,
+                    font=_get_font(),
                 )
 
     # get the y region
@@ -182,5 +192,4 @@ def draw_schedule(sched):
             (left_margin_offset, 0, left_margin_offset + x_region_length, y_crop_line),
         )
         image = image.crop((0, 0, left_margin_offset + x_region_length, y_crop_line))
-    image.save("schedule.png")
     return image

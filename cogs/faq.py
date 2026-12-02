@@ -1,21 +1,25 @@
+import asyncio
+import logging
 from typing import Any, Optional
 
-import pandas as pd
 import discord
-from discord.ext import commands
 from discord import app_commands
+from discord.ext import commands
 from cogs.helpers.gspread_client import get_sheet
 from helper import get_config
 
+logger = logging.getLogger(__name__)
 
 __cfg = get_config().get("faq", None)
 
 ADMIN_ROLE = __cfg.get("admin_role_name") if __cfg else "mod"
+FAQ_ERROR_MESSAGE = "Failed to reach the FAQ sheet. Please try again later."
 
 
 class Faq(commands.GroupCog, name="faq"):
     def __init__(self):
         self.faq_sheet: Any = None
+        self._lock = asyncio.Lock()
 
     async def cog_load(self):
         await super().cog_load()
@@ -29,43 +33,67 @@ class Faq(commands.GroupCog, name="faq"):
             raise RuntimeError("FAQ sheet has not been loaded")
         return self.faq_sheet
 
-    def isAdmin(self, user):
-        mod_role = discord.utils.get(user.guild.roles, name=ADMIN_ROLE)
-        return mod_role in user.roles
+    async def _get_records(self) -> list[dict[str, Any]]:
+        sheet = self._sheet()
+        # Preserve prefixes and cells as raw strings so values like "001" are
+        # not coerced to ints and confused with "1".
+        return await asyncio.to_thread(sheet.get_all_records, numericise_ignore=["all"])
+
+    def _build_embed(self, rows: list[dict[str, Any]]) -> discord.Embed:
+        embed = discord.Embed(title="Frequently Asked Questions", color=0x00FF00)
+        for row in rows:
+            header = f"**{row['Question']}** (prefix: {row['Prefix']})"
+            embed.add_field(name=header, value=str(row["Answer"]), inline=False)
+        return embed
+
+    def _find_row_index(
+        self, records: list[dict[str, Any]], prefix: str
+    ) -> Optional[int]:
+        for index, row in enumerate(records):
+            if str(row["Prefix"]) == prefix:
+                return index + 2
+        return None
+
+    def isAdmin(self, user: object) -> bool:
+        guild = getattr(user, "guild", None)
+        roles = getattr(user, "roles", None)
+        if guild is None or roles is None:
+            return False
+        mod_role = discord.utils.get(guild.roles, name=ADMIN_ROLE)
+        return mod_role is not None and mod_role in roles
 
     @app_commands.command(name="list", description="view everything in the faq sheet")
     async def list(self, intr: discord.Interaction):
-        data = self._sheet().get_all_records()
-        df = pd.DataFrame(data)
-        embed = discord.Embed(title="Frequently Asked Questions", color=0x00FF00)
-        for index, row in df.iterrows():
-            header = "**" + row["Question"] + "**" + " (prefix: " + row["Prefix"] + ")"
-            embed.add_field(name=header, value=row["Answer"], inline=False)
-        await intr.response.send_message(embed=embed)
+        await intr.response.defer()
+        try:
+            records = await self._get_records()
+        except Exception:
+            logger.exception("Failed to list FAQ records")
+            await intr.followup.send(FAQ_ERROR_MESSAGE)
+            return
+        embed = self._build_embed(records)
+        await intr.followup.send(embed=embed)
 
     @app_commands.command(
         name="search", description="search for a question with a prefix"
     )
     @app_commands.describe(prefix="Prefix to search for")
     async def search(self, intr: discord.Interaction, prefix: str):
-        data = self._sheet().get_all_records()
-        df = pd.DataFrame(data)
-
-        # make an embed with bolded question followed by (prefix: prefix) and in newline plain text the answer
-        embed = discord.Embed(title="Frequently Asked Questions", color=0x00FF00)
-        for index, row in df.iterrows():
-            if row["Prefix"] == prefix:
-                header = (
-                    "**" + row["Question"] + "**" + " (prefix: " + row["Prefix"] + ")"
-                )
-                embed.add_field(name=header, value=row["Answer"], inline=False)
-        # if no questions with that prefix exist, send a message saying so
-        if len(embed.fields) == 0:
-            await intr.response.send_message(
+        await intr.response.defer()
+        try:
+            records = await self._get_records()
+        except Exception:
+            logger.exception("Failed to search FAQ records prefix=%s", prefix)
+            await intr.followup.send(FAQ_ERROR_MESSAGE)
+            return
+        matches = [row for row in records if str(row["Prefix"]) == prefix]
+        if not matches:
+            await intr.followup.send(
                 "No questions with that prefix exist! Try using `/faq list` to see available prefixes."
             )
-        else:
-            await intr.response.send_message(embed=embed)
+            return
+
+        await intr.followup.send(embed=self._build_embed(matches))
 
     # faq new <question> <answer> <prefix> [category]
     @app_commands.command(name="new", description="add a new question to the faq sheet")
@@ -90,17 +118,25 @@ class Faq(commands.GroupCog, name="faq"):
         if category is None:
             category = "General"
 
-        # dont add question if the prefix already exists
-        sheet = self._sheet()
-        data = sheet.get_all_records()
-        df = pd.DataFrame(data)
-        for index, row in df.iterrows():
-            if row["Prefix"] == prefix:
-                await intr.response.send_message("Prefix already exists!")
-                return
+        await intr.response.defer()
+        # Serialize lookup and append so concurrent commands cannot insert
+        # duplicate prefixes.
+        try:
+            async with self._lock:
+                sheet = self._sheet()
+                records = await self._get_records()
+                if self._find_row_index(records, prefix) is not None:
+                    await intr.followup.send("Prefix already exists!")
+                    return
 
-        sheet.append_row([question, answer, 1, category, prefix])
-        await intr.response.send_message("Added new question to faq sheet!")
+                await asyncio.to_thread(
+                    sheet.append_row, [question, answer, 1, category, prefix]
+                )
+        except Exception:
+            logger.exception("Failed to add FAQ record prefix=%s", prefix)
+            await intr.followup.send(FAQ_ERROR_MESSAGE)
+            return
+        await intr.followup.send("Added new question to faq sheet!")
 
     # faq delete <prefix>
     @app_commands.command(
@@ -114,18 +150,24 @@ class Faq(commands.GroupCog, name="faq"):
             )
             return
 
-        sheet = self._sheet()
-        data = sheet.get_all_records()
-        df = pd.DataFrame(data)
+        await intr.response.defer()
+        # Serialize lookup and delete so concurrent deletes cannot shift row
+        # indices between reading and deleting.
+        try:
+            async with self._lock:
+                sheet = self._sheet()
+                records = await self._get_records()
+                row_index = self._find_row_index(records, prefix)
+                if row_index is None:
+                    await intr.followup.send("Prefix not found!")
+                    return
 
-        # delete the row with the prefix
-        for index, row in enumerate(df.to_dict("records")):
-            if row["Prefix"] == prefix:
-                sheet.delete_row(index + 2)
-                await intr.response.send_message("Deleted question from faq sheet!")
-                return
-
-        await intr.response.send_message("Prefix not found!")
+                await asyncio.to_thread(sheet.delete_rows, row_index)
+        except Exception:
+            logger.exception("Failed to delete FAQ record prefix=%s", prefix)
+            await intr.followup.send(FAQ_ERROR_MESSAGE)
+            return
+        await intr.followup.send("Deleted question from faq sheet!")
 
     # faq edit <prefix> <question> <answer> <category>
     @app_commands.command(name="edit", description="edit a question from the faq sheet")
@@ -147,23 +189,31 @@ class Faq(commands.GroupCog, name="faq"):
             )
             return
 
-        sheet = self._sheet()
-        data = sheet.get_all_records()
-        df = pd.DataFrame(data)
+        await intr.response.defer()
+        try:
+            async with self._lock:
+                sheet = self._sheet()
+                records = await self._get_records()
+                row_index = self._find_row_index(records, prefix)
+                if row_index is None:
+                    await intr.followup.send("Prefix not found!")
+                    return
 
-        # edit the row with the prefix
-        for index, row in enumerate(df.to_dict("records")):
-            if row["Prefix"] == prefix:
+                updates: list[dict[str, Any]] = []
                 if question is not None:
-                    sheet.update_cell(index + 2, 1, question)
+                    updates.append({"range": f"A{row_index}", "values": [[question]]})
                 if answer is not None:
-                    sheet.update_cell(index + 2, 2, answer)
+                    updates.append({"range": f"B{row_index}", "values": [[answer]]})
                 if category is not None:
-                    sheet.update_cell(index + 2, 4, category)
-                await intr.response.send_message("Edited question from faq sheet!")
-                return
+                    updates.append({"range": f"D{row_index}", "values": [[category]]})
 
-        await intr.response.send_message("Prefix not found!")
+                if updates:
+                    await asyncio.to_thread(sheet.batch_update, updates)
+        except Exception:
+            logger.exception("Failed to edit FAQ record prefix=%s", prefix)
+            await intr.followup.send(FAQ_ERROR_MESSAGE)
+            return
+        await intr.followup.send("Edited question from faq sheet!")
 
 
 async def setup_faq(bot, guilds):
