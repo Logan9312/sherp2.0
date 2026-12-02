@@ -1,268 +1,273 @@
+# Kept for historical reference; not loaded by default because the original
+# schedubuddy1.herokuapp.com API v1 backend was retired.
 import asyncio
 import json
+import logging
 from io import BytesIO
 from typing import Any, Optional
 
+import aiohttp
+from aiohttp import ClientSession, ClientTimeout
 import discord
-from aiohttp import ClientSession
 from discord import Embed, app_commands
 from discord.ext import commands
 
 from cogs.helpers.draw_schedule import draw_schedule
+from helper import get_config
 
-SCHEDUBUDDY_ROOT = "https://schedubuddy1.herokuapp.com/api/v1/"
-LEFT_EMOJI = "⬅️"
-RIGHT_EMOJI = "➡️"
+logger = logging.getLogger(__name__)
+
+__DEFAULT_SCHEDUBUDDY_ROOT = "https://schedubuddy1.herokuapp.com/api/v1/"
+__cfg = get_config().get("schedubuddy", None)
+SCHEDUBUDDY_ROOT = (
+    __cfg.get("api_root", __DEFAULT_SCHEDUBUDDY_ROOT)
+    if __cfg
+    else __DEFAULT_SCHEDUBUDDY_ROOT
+)
+SCHEDUBUDDY_TIMEOUT = ClientTimeout(total=15)
+
+BASE_TERM_YEAR = 2024
+BASE_TERM_ID = 1860  # Winter 2024
+TERMS_PER_YEAR = 40
+TERM_OFFSETS = {
+    "Winter": 0,
+    "Spring": 10,
+    "Summer": 20,
+    "Fall": 30,
+}
+TERM_CHOICES = [
+    app_commands.Choice(name="Fall", value="Fall"),
+    app_commands.Choice(name="Winter", value="Winter"),
+    app_commands.Choice(name="Spring", value="Spring"),
+    app_commands.Choice(name="Summer", value="Summer"),
+]
 
 
-class ScheduleSession:
+def render_schedule_file(schedule: Any) -> discord.File:
+    image = draw_schedule(schedule)
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    buf.seek(0)
+    return discord.File(buf, filename="image.png")
+
+
+def _try_render_schedule_file(schedule: Any) -> Optional[discord.File]:
+    try:
+        return render_schedule_file(schedule)
+    except (KeyError, TypeError, ValueError, AssertionError, IndexError):
+        logger.warning("Failed to render schedule payload", exc_info=True)
+        return None
+
+
+def compute_term_id(year: int, term: str) -> str:
+    offset = TERM_OFFSETS.get(term)
+    if offset is None or year < 2000:
+        return ""
+    return str(BASE_TERM_ID + (year - BASE_TERM_YEAR) * TERMS_PER_YEAR + offset)
+
+
+class ScheduleView(discord.ui.View):
     def __init__(
         self,
-        bot,
-        term_id: str,
-        start_pref: str,
-        consec_pref: str,
-        evening_pref: str,
-        http_client: ClientSession,
-        *courses,
+        *,
+        author_id: int,
+        display_name: str,
+        pages: list[Any],
+        aliases: list[Any],
+        timeout: float = 60,
     ):
-        self.__bot = bot
-        self.term_id = term_id
-        self.start_pref = start_pref
-        self.consec_pref = consec_pref
-        self.evening_pref = evening_pref
-        self.http = http_client
-        self.courses = courses
-        self.intr = None
-        self.__timer: Optional[asyncio.Task[None]] = None
-        self.raw_schedules: Optional[dict[str, Any]] = None
-        self.pages: list[Any] = []
-        self.aliases: list[Any] = []
+        super().__init__(timeout=timeout)
+        self.author_id = author_id
+        self.display_name = display_name
+        self.pages = pages
+        self.aliases = aliases
         self.current_page = 0
-        self.response_embed: Optional[discord.Message] = None
-        self.author: Optional[discord.User | discord.Member] = None
+        self.message: Optional[discord.Message] = None
+        self._lock = asyncio.Lock()
 
-    async def start(self, intr: discord.Interaction):
-        self.author = intr.user
-        should_cont = await self.fetch_schedules(intr)
-        if not should_cont:
-            return
-        should_cont = await self.send_response(intr)
-        if not should_cont:
-            return
-        self.__bot.add_listener(self.on_reaction_add)
-        self.reset_timer()
-        await intr.response.send_message("Created schedule.")
+        if len(self.pages) <= 1:
+            for child in self.children:
+                if isinstance(child, discord.ui.Button):
+                    child.disabled = True
 
-    async def fetch_schedules(self, intr: discord.Interaction):
-        courses = (
-            "["
-            + ",".join(map(lambda s: s.upper(), filter(lambda s: s, self.courses)))
-            + "]"
-        )
-        print(courses)
-        url = SCHEDUBUDDY_ROOT + "gen-schedules/"
-        params = {
-            "term": self.term_id,
-            "courses": courses,
-            "evening": self.evening_pref,
-            "online": 1,
-            "start": self.start_pref,
-            "consec": self.consec_pref,
-            "limit": 30,
-            "blacklist": "[]",
-        }
-        async with self.http.get(url, params=params) as resp:
-            print(str(resp.url))
-            if resp.status != 200:
-                await intr.response.send_message(
-                    "Schedule buddy returned non 200 response"
-                )
-                return False
-            self.raw_schedules = json.loads(await resp.text())
-            self.pages = self.raw_schedules["objects"]["schedules"]
-            self.aliases = self.raw_schedules["objects"]["aliases"]
-            return True
+    def build_page(
+        self, page_index: Optional[int] = None
+    ) -> Optional[tuple[Embed, discord.File]]:
+        index = self.current_page if page_index is None else page_index
+        file = _try_render_schedule_file(self.pages[index])
+        if file is None:
+            return None
 
-    async def timeout(self, seconds=60):
-        await asyncio.sleep(seconds)
-        await self.stop()
-
-    async def stop(self):
-        self.__bot.remove_listener(self.on_reaction_add)
-        if self.response_embed is None:
-            return
-        await self.response_embed.clear_reactions()
-        print("Stopped Schedule Session")
-
-    def reset_timer(self):
-        if self.__timer:
-            if not self.__timer.cancelled():
-                self.__timer.cancel()
-        self.__timer = self.__bot.loop.create_task(self.timeout())
-
-    def build_embed(self, display_name, schedule) -> tuple[Embed, discord.File]:
         embed = Embed(
-            description=f"Listing **{self.current_page + 1}**\
-            of **{len(self.pages)}** pages",
+            description=f"Listing **{index + 1}** of **{len(self.pages)}** pages",
             color=0xB3EDBD,
         )
-        embed.set_author(name=display_name)
+        embed.set_author(name=self.display_name)
         if self.aliases:
-            embed.set_footer(text="View class aliases at schedubuddy.com")
+            embed.set_footer(text="View class aliases on Schedubuddy")
 
-        image = draw_schedule(schedule)
-        bufferedio = BytesIO()
-        image.save(bufferedio, format="PNG")
-        bufferedio.seek(0)
-        file = discord.File(bufferedio, filename="image.png")
         embed.set_image(url="attachment://image.png")
         return embed, file
 
-    async def send_response(self, intr: discord.Interaction):
-        if not self.pages:
-            await intr.response.send_message("No schedule found!")
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the user who created this schedule can turn its pages.",
+                ephemeral=True,
+            )
             return False
-        embed, file = self.build_embed(intr.user.display_name, self.pages[0])
-        channel = self.__bot.get_channel(intr.channel_id)
-        if channel is None:
-            await intr.response.send_message("Could not find this channel.")
-            return False
-        self.response_embed = await channel.send(embed=embed, file=file)
-        await self.response_embed.add_reaction(LEFT_EMOJI)
-        await self.response_embed.add_reaction(RIGHT_EMOJI)
         return True
 
-    async def on_reaction_add(self, reaction: discord.Reaction, user: discord.User):
-        if self.response_embed is None or self.author is None:
-            return
+    async def _turn_page(self, interaction: discord.Interaction, delta: int) -> None:
+        # Acknowledge immediately so overlapping clicks do not hit Discord's
+        # 3-second interaction deadline while waiting for the lock.
+        await interaction.response.defer()
+        async with self._lock:
+            next_page = (self.current_page + delta) % len(self.pages)
+            rendered = self.build_page(next_page)
+            if rendered is None:
+                await interaction.followup.send(
+                    "Schedule buddy returned an invalid schedule for that page.",
+                    ephemeral=True,
+                )
+                return
+            embed, file = rendered
+            await interaction.edit_original_response(
+                embed=embed, attachments=[file], view=self
+            )
+            self.current_page = next_page
 
-        if (reaction.message.id != self.response_embed.id) or (
-            user.id != self.author.id
-        ):
-            return
+    @discord.ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary)
+    async def previous_page(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self._turn_page(interaction, -1)
 
-        emoji = str(reaction.emoji)
-        if emoji != LEFT_EMOJI and emoji != RIGHT_EMOJI:
-            return
+    @discord.ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary)
+    async def next_page(
+        self, interaction: discord.Interaction, _button: discord.ui.Button
+    ) -> None:
+        await self._turn_page(interaction, 1)
 
-        if emoji == LEFT_EMOJI:
-            self.current_page -= 1
-        else:
-            self.current_page += 1
-
-        self.reset_timer()
-        self.current_page = self.current_page % len(self.pages)
-        embed, file = self.build_embed(user.display_name, self.pages[self.current_page])
-        await self.response_embed.edit(embed=embed, attachments=[file])
-        await self.response_embed.remove_reaction(reaction, user)
-        print("Tried to update the schedule embed")
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                logger.debug("Failed to disable schedule buttons on timeout")
 
 
 class Schedubuddy(commands.GroupCog, name="schedubuddy"):
-    def __init__(self, bot, http_client):
+    def __init__(
+        self,
+        bot,
+        http_client: ClientSession,
+        api_root: str = SCHEDUBUDDY_ROOT,
+    ):
         self.http = http_client
         self.__bot = bot
+        self.api_root = api_root.rstrip("/") + "/"
 
     async def cog_load(self):
         await super().cog_load()
-        print("ScheduleBuddy Cog loaded.")
+        logger.info("ScheduleBuddy Cog loaded.")
 
-    def get_term_id(
-        self, year: app_commands.Choice[str], term: app_commands.Choice[str]
-    ) -> str:
-        match (year.value, term.value):
-            case ("2024", "Winter"):
-                return "1860"
-            case ("2024", "Spring"):
-                return "1870"
-            case ("2024", "Summer"):
-                return "1880"
-            case ("2024", "Fall"):
-                return "1890"
-            case ("2025", "Winter"):
-                return "1900"
-            case _:
-                return ""
+    def get_term_id(self, year: int, term: app_commands.Choice[str]) -> str:
+        return compute_term_id(year, term.value)
+
+    async def _fetch_payload(
+        self, endpoint: str, params: dict[str, Any]
+    ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+        url = self.api_root + endpoint
+        try:
+            async with self.http.get(
+                url, params=params, timeout=SCHEDUBUDDY_TIMEOUT
+            ) as resp:
+                if resp.status != 200:
+                    return None, f"Schedule buddy returned HTTP {resp.status}."
+                raw_text = await resp.text()
+        except TimeoutError:
+            logger.warning("Schedubuddy request timed out endpoint=%s", endpoint)
+            return None, "Schedule buddy timed out. Please try again later."
+        except aiohttp.ClientError:
+            logger.warning(
+                "Schedubuddy request failed endpoint=%s", endpoint, exc_info=True
+            )
+            return None, "Error fetching data from schedulebuddy."
+
+        try:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError:
+            logger.warning("Schedubuddy returned invalid JSON endpoint=%s", endpoint)
+            return None, "Schedule buddy returned an unexpected response."
+
+        if not isinstance(data, dict) or not isinstance(data.get("objects"), dict):
+            return None, "Schedule buddy returned an unexpected response."
+
+        objects = data["objects"]
+        schedules = objects.get("schedules")
+        if schedules is not None and not isinstance(schedules, list):
+            return None, "Schedule buddy returned an unexpected response."
+        aliases = objects.get("aliases")
+        if aliases is not None and not isinstance(aliases, (list, dict)):
+            return None, "Schedule buddy returned an unexpected response."
+        return objects, None
 
     @app_commands.command(
         name="view-schedule",
         description="View the courses scheduled in a given hall/room.",
     )
     @app_commands.describe(term="The term to view.")
-    @app_commands.choices(
-        term=[
-            app_commands.Choice(name="Fall", value="Fall"),
-            app_commands.Choice(name="Winter", value="Winter"),
-            app_commands.Choice(name="Spring", value="Spring"),
-            app_commands.Choice(name="Summer", value="Summer"),
-        ]
-    )
-    @app_commands.describe(year="The year to view the schedule for.")
-    @app_commands.choices(
-        year=[
-            app_commands.Choice(name="2024", value="2024"),
-            app_commands.Choice(name="2025", value="2025"),
-        ]
-    )
+    @app_commands.choices(term=TERM_CHOICES)
+    @app_commands.describe(year="The year to view the schedule for (e.g. 2026).")
     @app_commands.describe(room="The room to view the schedule for. Eg CAB 239")
     async def view(
         self,
         intr: discord.Interaction,
         term: app_commands.Choice[str],
-        year: app_commands.Choice[str],
+        year: app_commands.Range[int, 2020, 2035],
         room: str,
     ):
         term_id = self.get_term_id(year, term)
-        if term_id == "":
+        if not term_id:
             await intr.response.send_message("Invalid arguments chosen for year/term.")
             return
 
-        url = SCHEDUBUDDY_ROOT + "room-sched/"
-        params = {"term": term_id, "room": room.upper()}
-        async with self.http.get(url, params=params) as resp:
-            if resp.status != 200:
-                await intr.response.send_message(
-                    "Error fetching data from schedulebuddy"
-                )
-                return
-            data = json.loads(await resp.text())
-            image = draw_schedule(data["objects"]["schedules"][0])
-            bufferedio = BytesIO()
-            image.save(bufferedio, format="PNG")
-            bufferedio.seek(0)
-            file = discord.File(bufferedio, filename="image.png")
-            await intr.response.send_message(file=file)
+        await intr.response.defer()
+        objects, err = await self._fetch_payload(
+            "room-sched/", {"term": term_id, "room": room.upper()}
+        )
+        if err is not None or objects is None:
+            await intr.followup.send(err or "Error fetching data from schedulebuddy.")
+            return
+
+        schedules = objects.get("schedules") or []
+        if not schedules:
+            await intr.followup.send("No schedule found!")
+            return
+        file = _try_render_schedule_file(schedules[0])
+        if file is None:
+            await intr.followup.send("Schedule buddy returned an unexpected response.")
+            return
+        await intr.followup.send(file=file)
 
     @app_commands.command(
         name="create-schedule",
         description="Given a set of courses, create legal schedules.",
     )
     @app_commands.describe(term="The term to view.")
-    @app_commands.choices(
-        term=[
-            app_commands.Choice(name="Fall", value="Fall"),
-            app_commands.Choice(name="Winter", value="Winter"),
-            app_commands.Choice(name="Spring", value="Spring"),
-            app_commands.Choice(name="Summer", value="Summer"),
-        ]
-    )
-    @app_commands.describe(year="The year to view the schedule for.")
-    @app_commands.choices(
-        year=[
-            app_commands.Choice(name="2024", value="2024"),
-            app_commands.Choice(name="2025", value="2025"),
-        ]
-    )
+    @app_commands.choices(term=TERM_CHOICES)
+    @app_commands.describe(year="The year to view the schedule for (e.g. 2026).")
     @app_commands.describe(
         course1='Course code of the course you want to schedule. Eg "CMPUT 174". The space is important.'
     )
-    @app_commands.choices()
-    @app_commands.choices()
     async def create_schedule(
         self,
         intr: discord.Interaction,
-        year: app_commands.Choice[str],
+        year: app_commands.Range[int, 2020, 2035],
         term: app_commands.Choice[str],
         course1: str,
         course2: str = "",
@@ -276,22 +281,52 @@ class Schedubuddy(commands.GroupCog, name="schedubuddy"):
         consec_pref: str = "1",
     ):
         term_id = self.get_term_id(year, term)
-        session = ScheduleSession(
-            self.__bot,
-            term_id,
-            start_time,
-            consec_pref,
-            evening_pref,
-            self.http,
-            course1,
-            course2,
-            course3,
-            course4,
-            course5,
-            course6,
-            course7,
+        if not term_id:
+            await intr.response.send_message("Invalid arguments chosen for year/term.")
+            return
+
+        await intr.response.defer()
+        course_list = [
+            c.upper()
+            for c in (course1, course2, course3, course4, course5, course6, course7)
+            if c
+        ]
+        courses = "[" + ",".join(course_list) + "]"
+        params = {
+            "term": term_id,
+            "courses": courses,
+            "evening": evening_pref,
+            "online": 1,
+            "start": start_time,
+            "consec": consec_pref,
+            "limit": 30,
+            "blacklist": "[]",
+        }
+        objects, err = await self._fetch_payload("gen-schedules/", params)
+        if err is not None or objects is None:
+            await intr.followup.send(err or "Error fetching data from schedulebuddy.")
+            return
+
+        pages = objects.get("schedules") or []
+        aliases = objects.get("aliases") or []
+        if not pages:
+            await intr.followup.send("No schedule found!")
+            return
+
+        view = ScheduleView(
+            author_id=intr.user.id,
+            display_name=intr.user.display_name,
+            pages=pages,
+            aliases=aliases,
         )
-        await session.start(intr)
+        rendered = view.build_page()
+        if rendered is None:
+            await intr.followup.send("Schedule buddy returned an unexpected response.")
+            return
+        embed, file = rendered
+        view.message = await intr.followup.send(
+            embed=embed, file=file, view=view, wait=True
+        )
 
 
 async def setup_schedule_buddy(bot, guilds, client):

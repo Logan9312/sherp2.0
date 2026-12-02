@@ -20,45 +20,13 @@ from cogs.leaderboard import (
 )
 from cogs.starboard import Starboard
 from cogs.wallofshame import WallOfShame
+from tests.fakes import FakeChannel, make_bot, make_forbidden
 
 ONPHONE = "<:OnPhone:1062142401973588039>"
 BAN = "<:ban:939740396286791741>"
 GUILD_ID = 1
 AUTHOR_ID = 100
 MESSAGE_ID = 123
-
-
-class FakeChannel:
-    mention = "#general"
-
-    def __init__(self, nsfw=False, channel_id=456):
-        self._nsfw = nsfw
-        self.id = channel_id
-        self.send = AsyncMock()
-        self.fetch_message = AsyncMock()
-
-    def is_nsfw(self):
-        return self._nsfw
-
-
-class FakeBot:
-    def __init__(self, users=None, channels=None, cached_messages=None):
-        self._users = users or {}
-        self._channels = channels or {}
-        self.cached_messages = cached_messages or []
-
-    def get_channel(self, channel_id):
-        return self._channels.get(channel_id, SimpleNamespace())
-
-    def get_emoji(self, _emoji_id):
-        return None
-
-    def get_user(self, user_id):
-        return self._users.get(user_id)
-
-
-def make_bot(users=None, channels=None, cached_messages=None) -> discord.Client:
-    return cast(discord.Client, FakeBot(users, channels, cached_messages))
 
 
 def make_store() -> BoardStore:
@@ -90,14 +58,6 @@ def make_reaction(count, emoji=ONPHONE, message=None) -> discord.Reaction:
     return cast(
         discord.Reaction,
         SimpleNamespace(emoji=emoji, count=count, message=message or make_message()),
-    )
-
-
-def make_forbidden():
-    response = SimpleNamespace(status=403, reason="Forbidden")
-    return discord.Forbidden(
-        cast(Any, response),
-        {"code": 50013, "message": "Missing Permissions"},
     )
 
 
@@ -879,7 +839,7 @@ class FakeGuild:
 
 
 def make_cog(store, users=None) -> Leaderboard:
-    return Leaderboard(make_bot(users), store)
+    return Leaderboard(make_bot(users=users), store)
 
 
 def make_ctx(guild, user_id=201, dm_error=None):

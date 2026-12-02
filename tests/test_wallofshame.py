@@ -6,29 +6,9 @@ from unittest.mock import AsyncMock
 import discord
 
 from cogs.wallofshame import WallOfShame
+from tests.fakes import FakeChannel, make_bot, make_forbidden
 
 BAN_EMOJI = "<:ban:939740396286791741>"
-
-
-class FakeChannel:
-    mention = "#general"
-
-    def __init__(self, nsfw=False, channel_id=456):
-        self._nsfw = nsfw
-        self.id = channel_id
-        self.send = AsyncMock()
-
-    def is_nsfw(self):
-        return self._nsfw
-
-
-class FakeBot:
-    def get_channel(self, _channel_id):
-        return SimpleNamespace()
-
-
-def make_bot() -> discord.Client:
-    return cast(discord.Client, FakeBot())
 
 
 def make_user() -> discord.User:
@@ -53,14 +33,6 @@ def make_reaction(
     count, emoji=BAN_EMOJI, channel=None, reactions=None
 ) -> discord.Reaction:
     return cast(discord.Reaction, make_reaction_ns(count, emoji, channel, reactions))
-
-
-def make_forbidden():
-    response = SimpleNamespace(status=403, reason="Forbidden")
-    return discord.Forbidden(
-        cast(Any, response),
-        {"code": 50013, "message": "Missing Permissions"},
-    )
 
 
 def test_wall_of_shame_requires_three_ban_reactions_before_posting():

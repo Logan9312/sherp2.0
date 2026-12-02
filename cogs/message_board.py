@@ -10,6 +10,7 @@ from .helpers.board_store import BoardStore
 logger = logging.getLogger(__name__)
 
 PROPAGANDA_GIF_URL = "https://media1.tenor.com/m/zdkG7NnnREoAAAAd/propaganda.gif"
+_UNSET = object()
 
 
 class MessageBoard(commands.Cog):
@@ -41,11 +42,23 @@ class MessageBoard(commands.Cog):
         self.board_channel_id = channel_id
         self.embed_color = embed_color
         self.board_msgs = dict()
-        self.board_channel = bot.get_channel(self.board_channel_id)
+        self._board_channel_override: Any = _UNSET
         self.store = store
         # Serializes every board and score update, so events that need to fetch
         # a message are still applied in the order Discord sent them.
         self._lock = asyncio.Lock()
+
+    @property
+    def board_channel(self) -> Any:
+        # Resolved lazily from the bot's cache so cogs can be constructed in
+        # setup_hook() before Discord finishes populating guild channels.
+        if self._board_channel_override is not _UNSET:
+            return self._board_channel_override
+        return self.bot.get_channel(self.board_channel_id)
+
+    @board_channel.setter
+    def board_channel(self, value: Any) -> None:
+        self._board_channel_override = value
 
     async def cog_load(self):
         await super().cog_load()
@@ -421,7 +434,8 @@ class MessageBoard(commands.Cog):
         embeds = await self._build_embeds(react.message)
         open_msg_view = await self._get_open_msg_view(react.message)
 
-        if self.board_channel is None:
+        target_channel = self.board_channel
+        if target_channel is None:
             logger.warning(
                 "%s channel unavailable; sending fallback "
                 "source_message_id=%s source_channel_id=%s "
@@ -436,7 +450,7 @@ class MessageBoard(commands.Cog):
             await self._handle_board_send_failure(react, embeds, open_msg_view)
             return
 
-        board_channel = cast(discord.abc.Messageable, self.board_channel)
+        board_channel = cast(discord.abc.Messageable, target_channel)
         try:
             await self._send_board_copy(board_channel, react, embeds, open_msg_view)
         except discord.HTTPException:
