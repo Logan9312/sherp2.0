@@ -1,91 +1,70 @@
 # sherp2.0
 
-> **Note:** This is Logan's maintained fork of Sherpbot, originally based on [Sooraj-beep/sherp2.0](https://github.com/Sooraj-beep/sherp2.0).
+Discord bot for the unofficial University of Alberta CS Discord server. This is Logan's maintained fork of [Sooraj-beep/sherp2.0](https://github.com/Sooraj-beep/sherp2.0).
 
-sherp2.0 is a discord bot that answers frequently asked questions for students at the University of Alberta. It is currently operable on the unofficial University of Alberta CS discord server. Students can contribute to the bots knowledge database by contributing to `data`
+View [Sherp's public Railway project](https://railway.com/project/c739b9d3-448c-4c47-bb47-f035f9140aae) or use `/railway` in Discord.
 
 ## Features
-- [schedubuddy](https://schedubuddy.com/) integration (credit: @aarctan):
-   - Create combinations of schedules based on user's choice of courses
-   - View all classes you can enroll in at the same time given a classroom location
-- Check course description and prerequisites (credit: @aarctan, @nathandrapeza and @steventango) [Course Data](https://github.com/steventango/synapse/blob/master/data/ualberta.ca.json)
-- Request Kattis problems based on difficulty and other parameters (credit: @GurveerSohal)
-- Slash Commands (credit: @DhanrajHira)
-- Starboard (credit: @ArtDynasty13)
-- OnPhone and Wall of Shame leaderboards (see [Leaderboards](#leaderboards))
-- Magic 8-ball
-- Shortcuts to many well known facts
-- Shortcuts to copypastas popular on the CS discord server
+
+- `/course desc` and `/course prereq` look up UAlberta course descriptions and prerequisites. GitHub Actions updates the data weekly from [steventango/synapse](https://github.com/steventango/synapse/blob/master/data/ualberta.ca.json). Credit: @aarctan, @nathandrapeza, @steventango.
+- `/kattis` picks random Kattis problems by difficulty or category and links the ranklist, contests, and book sheet. Credit: @GurveerSohal.
+- Starboard and wall of shame repost messages that pass reaction thresholds and update the [leaderboards](#leaderboards). Credit: @ArtDynasty13.
+- `/snipe` and `?snipe` show messages and attachments deleted within the last 10 seconds.
+- `/faq` lists, searches, and lets mods edit FAQs stored in a Google Sheet.
+- Static shortcuts from `data/commands.json` and random copypastas from `data/copypasta.json` work with `?` or `/`. Misc commands include `/8ball`, `/ship`, `/sherpmail`, and server photo commands. Slash commands credit: @DhanrajHira.
 
 ## Leaderboards
-Sherp keeps two leaderboards: one for OnPhone reactions (starboard) and one for ban reactions (wall of shame). Everyone starts at 0 and both work the same way:
-- Reacting to a message with the board's emoji costs you 1 point. Removing the reaction before the message reaches the board refunds it.
-- When the message is posted to the board, everyone still reacting gets +2 (a net +1). Those points are kept even if they un-react later.
-- Reactions added once the message is already on the board are free and earn nothing.
-- Once the message has reached the board, its author gets 1 point for every reaction of that emoji on it, updated as reactions are added or removed (their own reaction doesn't count).
-- If a message is deleted before it reaches the board, everyone who reacted to it is refunded.
-- Bots, NSFW channels and the board channels themselves are ignored.
 
-Commands (use them as slash commands or with the `?` prefix):
-- `/leaderboard` / `/wosleaderboard`: top 10 of the OnPhone / wall of shame leaderboard, visible to everyone.
-- `/position` / `/wosposition`: your rank and the 5 members above and below you, visible only to you. The `?` prefix versions send the result by DM.
+Sherp tracks two leaderboards, one for OnPhone reactions on the starboard and one for ban reactions on the wall of shame. Everyone starts at 0 and both follow the same rules:
 
-Scores and the boards' posts are stored in a SQLite file (`db/boards.db` by default, set `db_path` under `[boards]` in `bot_config.toml` to change it), so both keep working for older messages after the bot restarts. When running in Docker, mount the `db/` directory on a volume (e.g. `-v sherp-db:/app/db`), otherwise they are lost when the container is recreated.
+- Reacting to another user's message with the board emoji costs 1 point. Removing the reaction before the message reaches the board refunds it.
+- When the message reaches the board, everyone still reacting gets +2, for a net +1. They keep those points even if they un-react later.
+- Reactions added after the message is on the board are free and earn nothing.
+- Once a message is on the board, its author gets 1 point per reaction of that emoji on it, updated as people add or remove reactions. The author's own reaction does not count.
+- Deleting a message before it reaches the board refunds everyone who reacted.
+- Boards ignore NSFW channels and the board channels themselves. Bots do not earn or spend points.
 
-## Running the bot locally
-**Note:** If all you want to do is add new commands then you dont need to setup the bot, You can just clone the repo and contribute to `data/commands.json` or any of the other files in `data` folder. For more advanced changes, it is recommended to get a discord bot running locally to test functionality.
+Commands work as slash commands or with the `?` prefix:
 
-Here are the steps you need to follow if you want to run the bot locally for testing purposes:
+- `/leaderboard` and `/wosleaderboard` post the top 10 publicly.
+- `/position` and `/wosposition` show your rank and the 5 members above and below you privately. The `?` prefix versions DM the result.
 
-### Prerequisites:
-1. A discord server that you can invite the bot to and do testing.
-2. [uv](https://docs.astral.sh/uv/)
+The bot stores board posts and scores in SQLite at `db/boards.db` by default, or at the `db_path` set under `[boards]` in `bot_config.toml`. In Docker, mount `/app/db` on a volume, such as `-v sherp-db:/app/db`, so data survives container rebuilds.
 
-### Steps:
-1. Create a discord bot for testing using the Discord Developer Portal https://discord.com/developers/applications
-    * Click on "New Application" and provide a name for your bot (make sure you try to give it a unique name), then accept terms of service and click Create.
-    * Once created, you will be redirected to the bot dashboard where you can configure its settings.
-         1. Select the Bot section under settings, click on Reset Token, and save the token somewhere (you will need it later).
-         2. You will also need the bots application ID. This can also be found in the developer dashboard under General Information.
-         3. Scroll down and check all options under Privileged Gateway Intents then save changes.
-         4. Under OAuth2 select URL Generator and select bot from SCOPES.
-         5. under bot permissions check the following:
-             * Read Messages/View Channels
-             * Send Messages
-             * Embed Links
-             * Attach files
-    * Click on copy beside the generated URL and paste it into your browser's search bar. You will be prompted 
-      by Discord to invite it to your server. Invite it to the server you created earlier.
-2. Running the bot
-   * Clone the repo and cd into the root directory
-   * Create a .env file and add your bot token like this:
-```python
-BOT_TOKEN = 'MTEwMjMzNzc5ODQ1NzAxNjUyMw.GsbpKF.6Vocc_sXkDgXcH9Yv_Hhbayz6zhjc2FIgA4H9k'
-```
-   * install dependencies using:
-```bash
-uv sync --dev
-```
-   * run the bot using:
-```
-uv run python bot.py
-```
-   * when running the bot for the first time, please run `?sync` in order for slash commands to work without issue
+## Running locally
 
-## Contributing
+To add static commands or copypastas, edit `data/commands.json` or `data/copypasta.json`. You do not need to run the bot for data-only changes.
 
-Format and lint Python code with Ruff:
+You need [uv](https://docs.astral.sh/uv/) and a test Discord server.
+
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and generate a bot token.
+2. Under Bot, enable all three Privileged Gateway Intents.
+3. In the OAuth2 URL Generator, select the `bot` scope with Read Messages/View Channels, Send Messages, Embed Links, Attach Files, Read Message History, and Add Reactions, then open the generated link to invite the bot.
+4. Copy `bot_config_template.toml` to `bot_config.toml` and set `guild_ids` under `[general]` to your test server ID, plus any board channels or emojis you want to test.
+5. Create a `.env` file in the repo root:
+
+   ```dotenv
+   BOT_TOKEN=your-bot-token
+   ```
+
+6. Install dependencies and start the bot:
+
+   ```bash
+   uv sync --dev
+   uv run python bot.py
+   ```
+
+The bot syncs slash commands to the configured `guild_ids` on startup. Run `?sync` or `/sync` if you need to re-sync manually.
+
+The FAQ cog needs a Google service account key at `sherp-service-account-key.json` and a sheet URL under `[faq]` in `bot_config.toml`. Without the key file, startup skips the FAQ cog and loads the rest of the bot.
+
+## Development
+
+CI and Docker install from `pyproject.toml` and `uv.lock`. Format, lint, type check, and test with:
+
 ```bash
 uv run ruff format .
 uv run ruff check .
-```
-
-Type check Python code with Ty:
-```bash
 uv run ty check
+uv run pytest tests -q
 ```
-
-CI and Docker install from `pyproject.toml` and the committed `uv.lock`.
-
-Pull requests are welcome. For major changes, please open an issue first
-to discuss what you would like to change.
