@@ -54,9 +54,8 @@ type boardEvent struct {
 	botUser  bool
 }
 
-// Gateway handlers run in arrival order on the gateway goroutine (SyncEvents),
-// so they only enqueue; the board worker applies events in that same order.
-
+// SyncEvents keeps the gateway handlers in arrival order. They queue board
+// events for the worker in that same order.
 func (b *bot) reactionAdd(_ *dg.Session, event *dg.MessageReactionAdd) {
 	if event.Member != nil && event.Member.User != nil {
 		b.enqueueBoardEvent(boardEvent{kind: addReaction, reaction: *event.MessageReaction, botUser: event.Member.User.Bot})
@@ -96,6 +95,8 @@ func (b *bot) messageDelete(_ *dg.Session, event *dg.MessageDelete) {
 func (b *bot) messageDeleteBulk(_ *dg.Session, event *dg.MessageDeleteBulk) {
 	for _, id := range event.Messages {
 		b.forgetRecent(id)
+	}
+	for _, id := range event.Messages {
 		b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: id}})
 	}
 }
@@ -133,29 +134,31 @@ func (b *bot) threshold(board board, e *dg.Emoji) (int, bool) {
 // emojiUsable mirrors discord.py's Emoji.is_usable for a custom emoji in any cached guild.
 func (b *bot) emojiUsable(id string) bool {
 	state := b.session.State
-	var guild, self string
-	var roles []string
-	found := func() bool {
-		state.RLock()
-		defer state.RUnlock()
-		if state.User != nil {
-			self = state.User.ID
-		}
-		for _, g := range state.Guilds {
-			for _, emoji := range g.Emojis {
-				if emoji.ID == id && emoji.Available {
-					guild, roles = g.ID, emoji.Roles
-					return true
+	state.RLock()
+	defer state.RUnlock()
+	for _, guild := range state.Guilds {
+		for _, emoji := range guild.Emojis {
+			if emoji.ID != id || !emoji.Available {
+				continue
+			}
+			if len(emoji.Roles) == 0 {
+				return true
+			}
+			if state.User == nil {
+				return false
+			}
+			// DiscordGo's State.Member returns a pointer that it can mutate
+			// after releasing its lock, so read the roles under this lock.
+			for _, member := range guild.Members {
+				if member.User != nil && member.User.ID == state.User.ID {
+					return slices.ContainsFunc(member.Roles, func(role string) bool {
+						return slices.Contains(emoji.Roles, role)
+					})
 				}
 			}
 		}
-		return false
-	}()
-	if !found || len(roles) == 0 {
-		return found
 	}
-	me, err := state.Member(guild, self)
-	return err == nil && slices.ContainsFunc(me.Roles, func(role string) bool { return slices.Contains(roles, role) })
+	return false
 }
 
 func (b *bot) handleBoardEvent(event boardEvent) {
