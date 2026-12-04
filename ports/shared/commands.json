@@ -1,0 +1,323 @@
+{
+  "guild": [
+    {
+      "name": "pasta",
+      "description": "Send a random copypasta.",
+      "type": 1
+    },
+    {
+      "name": "kattis",
+      "description": "…",
+      "type": 1,
+      "options": [
+        {
+          "name": "book",
+          "description": "Get the url to a random google sheets document idk.",
+          "type": 1,
+          "options": []
+        },
+        {
+          "name": "problem",
+          "description": "Get a random kattis problem based on the chosen difficulty.",
+          "type": 1,
+          "options": [
+            {
+              "type": 4,
+              "name": "difficulty",
+              "description": "Prolem difficulty",
+              "required": true,
+              "choices": [
+                {
+                  "name": "easy",
+                  "value": 0
+                },
+                {
+                  "name": "medium",
+                  "value": 1
+                },
+                {
+                  "name": "hard",
+                  "value": 2
+                },
+                {
+                  "name": "any",
+                  "value": 3
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "by-category",
+          "description": "Get a random kattis problem based on the chosen category.",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "category",
+              "description": "Prolem category like dp, graph etc",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "rank",
+          "description": "Get the url to the kattis ranklist",
+          "type": 1,
+          "options": []
+        },
+        {
+          "name": "contests",
+          "description": "Get a list of kattis contests",
+          "type": 1,
+          "options": []
+        }
+      ]
+    },
+    {
+      "name": "course",
+      "description": "…",
+      "type": 1,
+      "options": [
+        {
+          "name": "prereq",
+          "description": "Get prerequisites for a given course.",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "department",
+              "description": "The department code like CMPUT or MATH",
+              "required": true
+            },
+            {
+              "type": 3,
+              "name": "course",
+              "description": "The course code like 229 or 225 for CMPUT 229 or MATH 225",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "desc",
+          "description": "Get the description for a given course.",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "department",
+              "description": "The department code like CMPUT or MATH",
+              "required": true
+            },
+            {
+              "type": 3,
+              "name": "course",
+              "description": "The course code like 229 or 225 for CMPUT 229 or MATH 225",
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "leaderboard",
+      "description": "Show the top 10 of the OnPhone leaderboard.",
+      "type": 1
+    },
+    {
+      "name": "wosleaderboard",
+      "description": "Show the top 10 of the wall of shame leaderboard.",
+      "type": 1
+    },
+    {
+      "name": "position",
+      "description": "Privately show your place on the OnPhone leaderboard.",
+      "type": 1
+    },
+    {
+      "name": "wosposition",
+      "description": "Privately show your place on the wall of shame leaderboard.",
+      "type": 1
+    },
+    {
+      "name": "faq",
+      "description": "…",
+      "type": 1,
+      "options": [
+        {
+          "name": "list",
+          "description": "view everything in the faq sheet",
+          "type": 1,
+          "options": []
+        },
+        {
+          "name": "search",
+          "description": "search for a question with a prefix",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "prefix",
+              "description": "Prefix to search for",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "new",
+          "description": "add a new question to the faq sheet",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "question",
+              "description": "Question to add",
+              "required": true
+            },
+            {
+              "type": 3,
+              "name": "answer",
+              "description": "Answer to add",
+              "required": true
+            },
+            {
+              "type": 3,
+              "name": "prefix",
+              "description": "Prefix to add",
+              "required": true
+            },
+            {
+              "type": 3,
+              "name": "category",
+              "description": "Category to add",
+              "required": false
+            }
+          ]
+        },
+        {
+          "name": "delete",
+          "description": "delete a question from the faq sheet",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "prefix",
+              "description": "Prefix to delete",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "edit",
+          "description": "edit a question from the faq sheet",
+          "type": 1,
+          "options": [
+            {
+              "type": 3,
+              "name": "prefix",
+              "description": "Prefix to edit",
+              "required": true
+            },
+            {
+              "type": 3,
+              "name": "question",
+              "description": "Question to edit",
+              "required": false
+            },
+            {
+              "type": 3,
+              "name": "answer",
+              "description": "Answer to edit",
+              "required": false
+            },
+            {
+              "type": 3,
+              "name": "category",
+              "description": "Category to edit",
+              "required": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sherpmail",
+      "description": "Leave a message directly to Sherp's DMs",
+      "type": 1,
+      "options": [
+        {
+          "type": 3,
+          "name": "msg",
+          "description": "The message you would like to leave for Sherp (be respectful)",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "ship",
+      "description": "Calculates the compatibility between two people",
+      "type": 1,
+      "options": [
+        {
+          "type": 6,
+          "name": "first_user",
+          "description": "…",
+          "required": true
+        },
+        {
+          "type": 6,
+          "name": "second_user",
+          "description": "…",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "global": [
+    {
+      "name": "bbq23",
+      "description": "Post the BBQ 23 group photo.",
+      "type": 1
+    },
+    {
+      "name": "bbq24",
+      "description": "Post the BBQ 24 group photo.",
+      "type": 1
+    },
+    {
+      "name": "bbq25",
+      "description": "Post the BBQ 25 group photo.",
+      "type": 1
+    },
+    {
+      "name": "bbq26",
+      "description": "Post the BBQ 26 group photo.",
+      "type": 1
+    },
+    {
+      "name": "beach",
+      "description": "Post the server beach image.",
+      "type": 1
+    },
+    {
+      "name": "java",
+      "description": "Have you tried Kotlin?",
+      "type": 1
+    },
+    {
+      "name": "sync",
+      "description": "Sync slash commands for this server.",
+      "type": 1
+    },
+    {
+      "name": "8ball",
+      "description": "Ask the magic 8 ball.",
+      "type": 1
+    },
+    {
+      "name": "snipe",
+      "description": "Show recently deleted messages.",
+      "type": 1
+    }
+  ]
+}
