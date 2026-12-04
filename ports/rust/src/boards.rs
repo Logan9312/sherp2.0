@@ -172,7 +172,7 @@ impl Bot {
         fallback.get(&(board.key, id)).cloned().or_else(|| {
             self.store
                 .as_ref()
-                .and_then(|store| optional(store.post(board.key, id).map_err(Into::into)).flatten())
+                .and_then(|store| optional(store.post(board.key, id)).flatten())
         })
     }
 
@@ -212,7 +212,7 @@ impl Bot {
             BoardEvent::Delete(ids) => {
                 for id in ids {
                     if let Some(store) = &self.store {
-                        report(store.forget(board.key, id.get()).map_err(Into::into));
+                        report(store.forget(board.key, id.get()));
                     }
                     report(self.drop_post(ctx, board, id.get(), fallback).await);
                 }
@@ -220,7 +220,7 @@ impl Bot {
             }
             BoardEvent::Clear(id) => {
                 if let Some(store) = &self.store {
-                    report(store.remove(board.key, id.get(), None).map_err(Into::into));
+                    report(store.remove(board.key, id.get(), None));
                 }
                 return self.drop_post(ctx, board, id.get(), fallback).await;
             }
@@ -231,16 +231,10 @@ impl Bot {
             match action {
                 ReactionAction::Remove => {
                     if let Some(user) = event.user_id {
-                        report(
-                            store
-                                .remove(board.key, id, Some(user.get()))
-                                .map_err(Into::into),
-                        );
+                        report(store.remove(board.key, id, Some(user.get())));
                     }
                 }
-                ReactionAction::ClearEmoji => {
-                    report(store.remove(board.key, id, None).map_err(Into::into))
-                }
+                ReactionAction::ClearEmoji => report(store.remove(board.key, id, None)),
                 ReactionAction::Add => {}
             }
         }
@@ -279,11 +273,7 @@ impl Bot {
                 && !member.user.bot
                 && source.author.id != member.user.id
             {
-                report(
-                    store
-                        .add(board.key, guild.get(), id, author, member.user.id.get())
-                        .map_err(Into::into),
-                );
+                report(store.add(board.key, guild.get(), id, author, member.user.id.get()));
             }
             if !threshold.is_some_and(|threshold| reaction.count >= threshold) {
                 return Ok(());
@@ -311,12 +301,7 @@ impl Bot {
             emoji: event.emoji.to_string(),
         };
         let persisted = self.store.as_ref().is_some_and(|store| {
-            optional(
-                store
-                    .publish(board.key, guild.get(), id, author, &post)
-                    .map_err(Into::into),
-            )
-            .is_some()
+            optional(store.publish(board.key, guild.get(), id, author, &post)).is_some()
         });
         if !persisted {
             fallback.insert((board.key, id), post);
@@ -431,7 +416,7 @@ impl Bot {
                     let http = request.ctx.http.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_secs(15)).await;
-                        report(reply.delete(&http).await.map_err(Into::into));
+                        report(reply.delete(&http).await);
                     });
                     return Ok(());
                 }
@@ -516,7 +501,7 @@ async fn create_post(
         let reply = match &source.referenced_message {
             Some(reply) => Some(reply.as_ref()),
             None => {
-                fetched = optional(channel.message(ctx, id).await.map_err(Into::into));
+                fetched = optional(channel.message(ctx, id).await);
                 fetched.as_ref()
             }
         };
@@ -542,7 +527,7 @@ async fn create_post(
     match board.channel.send_message(ctx, payload.clone()).await {
         Ok(copy) => Ok(copy),
         Err(err) => {
-            report(Err(err.into()));
+            report(Err(err));
             let label = if board.key == "ban" {
                 "wall-of-shame"
             } else {

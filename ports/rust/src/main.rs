@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use serenity::all::*;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
@@ -146,12 +146,30 @@ async fn run() -> Result<()> {
     result
 }
 
+/// A gateway frame with its dispatch name and payload borrowed from the text.
+///
+/// Serenity's typed `Event` is not used here: its reaction-clear-by-emoji
+/// variant needs fields Discord omits, and decoding every dispatch would fail
+/// on payloads this bot never reads.
 #[derive(Deserialize)]
-struct Dispatch<'a> {
+struct Frame<'a> {
+    op: u8,
     #[serde(borrow)]
-    t: &'a str,
+    t: Option<&'a str>,
     #[serde(borrow)]
-    d: &'a RawValue,
+    d: Option<&'a RawValue>,
+}
+
+/// Decodes a dispatch payload and applies it to the cache.
+fn cached<E: CacheUpdate + DeserializeOwned>(cache: &Cache, payload: &RawValue) -> Result<E> {
+    let mut event: E = serde_json::from_str(payload.get())?;
+    cache.update(&mut event);
+    Ok(event)
+}
+
+/// Applies a dispatch payload that only the cache reads.
+fn update<E: CacheUpdate + DeserializeOwned>(cache: &Cache, payload: &RawValue) -> Result<()> {
+    cached::<E>(cache, payload).map(drop)
 }
 
 async fn dispatch(
@@ -162,17 +180,17 @@ async fn dispatch(
     message: &str,
     app_id: Option<ApplicationId>,
 ) -> Result<()> {
-    #[derive(Deserialize)]
-    struct Opcode {
-        op: u8,
-    }
-    if serde_json::from_str::<Opcode>(message)?.op != 0 {
+    let Frame {
+        op: 0,
+        t: Some(name),
+        d: Some(payload),
+    } = serde_json::from_str(message)?
+    else {
         return Ok(());
-    }
-    let dispatch: Dispatch<'_> = serde_json::from_str(message)?;
-    if let Some(event) = BoardEvent::from_dispatch(dispatch.t, dispatch.d)? {
+    };
+    if let Some(event) = BoardEvent::from_dispatch(name, payload)? {
         match &event {
-            BoardEvent::Delete(ids) if dispatch.t == "MESSAGE_DELETE" => {
+            BoardEvent::Delete(ids) if name == "MESSAGE_DELETE" => {
                 if let Some(message) = recent.take(ids[0]) {
                     tokio::spawn(snipe::capture(Arc::clone(bot), message));
                 }
@@ -187,16 +205,10 @@ async fn dispatch(
         boards.send(event).await?;
         return Ok(());
     }
-    macro_rules! update_cache {
-        ($event:ty) => {{
-            let mut event: $event = serde_json::from_str(dispatch.d.get())?;
-            ctx.cache.update(&mut event);
-        }};
-    }
-    match dispatch.t {
+    let cache = &ctx.cache;
+    match name {
         "READY" => {
-            let mut event: ReadyEvent = serde_json::from_str(dispatch.d.get())?;
-            ctx.cache.update(&mut event);
+            let event: ReadyEvent = cached(cache, payload)?;
             ctx.http
                 .set_application_id(app_id.unwrap_or(event.ready.application.id));
             let (bot, ctx) = (Arc::clone(bot), Arc::clone(ctx));
@@ -212,44 +224,39 @@ async fn dispatch(
             });
         }
         "MESSAGE_CREATE" => {
-            let mut event: MessageCreateEvent = serde_json::from_str(dispatch.d.get())?;
-            ctx.cache.update(&mut event);
-            let message = event.message;
+            let message = cached::<MessageCreateEvent>(cache, payload)?.message;
             recent.insert(message.clone());
             if !message.author.bot {
                 let (bot, ctx) = (Arc::clone(bot), Arc::clone(ctx));
                 tokio::spawn(async move { report(bot.on_message(&ctx, &message).await) });
             }
         }
-        "MESSAGE_UPDATE" => {
-            let event: MessageUpdateEvent = serde_json::from_str(dispatch.d.get())?;
-            recent.update(event);
-        }
+        "MESSAGE_UPDATE" => recent.update(serde_json::from_str(payload.get())?),
         "INTERACTION_CREATE" => {
-            let event: InteractionCreateEvent = serde_json::from_str(dispatch.d.get())?;
+            let event: InteractionCreateEvent = serde_json::from_str(payload.get())?;
             if let Interaction::Command(command) = event.interaction {
                 let (bot, ctx) = (Arc::clone(bot), Arc::clone(ctx));
                 tokio::spawn(async move { report(bot.on_interaction(&ctx, &command).await) });
             }
         }
-        "GUILD_CREATE" => update_cache!(GuildCreateEvent),
-        "GUILD_UPDATE" => update_cache!(GuildUpdateEvent),
-        "GUILD_DELETE" => update_cache!(GuildDeleteEvent),
-        "GUILD_EMOJIS_UPDATE" => update_cache!(GuildEmojisUpdateEvent),
-        "GUILD_MEMBER_ADD" => update_cache!(GuildMemberAddEvent),
-        "GUILD_MEMBER_UPDATE" => update_cache!(GuildMemberUpdateEvent),
-        "GUILD_MEMBER_REMOVE" => update_cache!(GuildMemberRemoveEvent),
-        "GUILD_MEMBERS_CHUNK" => update_cache!(GuildMembersChunkEvent),
-        "GUILD_ROLE_CREATE" => update_cache!(GuildRoleCreateEvent),
-        "GUILD_ROLE_UPDATE" => update_cache!(GuildRoleUpdateEvent),
-        "GUILD_ROLE_DELETE" => update_cache!(GuildRoleDeleteEvent),
-        "CHANNEL_CREATE" => update_cache!(ChannelCreateEvent),
-        "CHANNEL_UPDATE" => update_cache!(ChannelUpdateEvent),
-        "CHANNEL_DELETE" => update_cache!(ChannelDeleteEvent),
-        "THREAD_CREATE" => update_cache!(ThreadCreateEvent),
-        "THREAD_UPDATE" => update_cache!(ThreadUpdateEvent),
-        "THREAD_DELETE" => update_cache!(ThreadDeleteEvent),
-        "USER_UPDATE" => update_cache!(UserUpdateEvent),
+        "GUILD_CREATE" => update::<GuildCreateEvent>(cache, payload)?,
+        "GUILD_UPDATE" => update::<GuildUpdateEvent>(cache, payload)?,
+        "GUILD_DELETE" => update::<GuildDeleteEvent>(cache, payload)?,
+        "GUILD_EMOJIS_UPDATE" => update::<GuildEmojisUpdateEvent>(cache, payload)?,
+        "GUILD_MEMBER_ADD" => update::<GuildMemberAddEvent>(cache, payload)?,
+        "GUILD_MEMBER_UPDATE" => update::<GuildMemberUpdateEvent>(cache, payload)?,
+        "GUILD_MEMBER_REMOVE" => update::<GuildMemberRemoveEvent>(cache, payload)?,
+        "GUILD_MEMBERS_CHUNK" => update::<GuildMembersChunkEvent>(cache, payload)?,
+        "GUILD_ROLE_CREATE" => update::<GuildRoleCreateEvent>(cache, payload)?,
+        "GUILD_ROLE_UPDATE" => update::<GuildRoleUpdateEvent>(cache, payload)?,
+        "GUILD_ROLE_DELETE" => update::<GuildRoleDeleteEvent>(cache, payload)?,
+        "CHANNEL_CREATE" => update::<ChannelCreateEvent>(cache, payload)?,
+        "CHANNEL_UPDATE" => update::<ChannelUpdateEvent>(cache, payload)?,
+        "CHANNEL_DELETE" => update::<ChannelDeleteEvent>(cache, payload)?,
+        "THREAD_CREATE" => update::<ThreadCreateEvent>(cache, payload)?,
+        "THREAD_UPDATE" => update::<ThreadUpdateEvent>(cache, payload)?,
+        "THREAD_DELETE" => update::<ThreadDeleteEvent>(cache, payload)?,
+        "USER_UPDATE" => update::<UserUpdateEvent>(cache, payload)?,
         _ => {}
     }
     Ok(())
@@ -268,14 +275,15 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-fn report(result: Result<()>) {
+fn report<E: Into<anyhow::Error>>(result: Result<(), E>) {
     let _ = optional(result);
 }
 
-fn optional<T>(result: Result<T>) -> Option<T> {
+fn optional<T, E: Into<anyhow::Error>>(result: Result<T, E>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(err) => {
+            let err = err.into();
             if let Some(serenity::Error::Http(HttpError::UnsuccessfulRequest(response))) =
                 err.downcast_ref::<serenity::Error>()
             {
@@ -288,5 +296,21 @@ fn optional<T>(result: Result<T>) -> Option<T> {
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_expose_only_dispatch_names_and_payloads() -> Result<()> {
+        let dispatch: Frame<'_> =
+            serde_json::from_str(r#"{"op":0,"d":{"id":"5"},"s":3,"t":"MESSAGE_DELETE"}"#)?;
+        assert_eq!((dispatch.op, dispatch.t), (0, Some("MESSAGE_DELETE")));
+        assert_eq!(dispatch.d.map(RawValue::get), Some(r#"{"id":"5"}"#));
+        let ack: Frame<'_> = serde_json::from_str(r#"{"t":null,"s":null,"op":11,"d":null}"#)?;
+        assert!((ack.op, ack.t.is_none(), ack.d.is_none()) == (11, true, true));
+        Ok(())
     }
 }

@@ -38,7 +38,7 @@ pub async fn capture(bot: Arc<Bot>, message: Message) {
                     Ok(response) => response,
                     Err(_) => fetch(&attachment.url).await?.error_for_status()?,
                 };
-                Ok(response.bytes().await?)
+                response.bytes().await
             };
             optional(contents.await).map(|content| SavedAttachment {
                 filename: attachment.filename.clone(),

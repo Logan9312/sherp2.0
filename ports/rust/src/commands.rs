@@ -424,7 +424,7 @@ async fn send_sherpmail(request: &mut Request<'_>, body: &str) -> Result<()> {
         dm.id
             .send_message(request.ctx, CreateMessage::new().embed(incoming))
             .await?;
-        Ok(())
+        Ok::<_, serenity::Error>(())
     };
     if let Err(err) = send.await {
         report(Err(err));
@@ -462,7 +462,7 @@ async fn forward_sherp_reply(ctx: &Context, msg: &Message) -> Result<()> {
     {
         Ok(_) => response.embed(outgoing),
         Err(err) => {
-            report(Err(err.into()));
+            report(Err(err));
             response.content(MAIL_ERROR)
         }
     };
