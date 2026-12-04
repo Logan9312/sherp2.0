@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -84,19 +83,12 @@ func run() error {
 	s.AddHandler(b.ready)
 	s.AddHandler(b.message)
 	s.AddHandler(b.interaction)
-	s.AddHandler(b.gatewayBoardEvent)
-	s.AddHandler(func(_ *dg.Session, event *dg.MessageDelete) {
-		b.forgetRecent(event.ID)
-		if event.BeforeDelete != nil {
-			go b.captureDeleted(event.BeforeDelete)
-		}
-	})
-
-	s.AddHandler(func(_ *dg.Session, event *dg.MessageDeleteBulk) {
-		for _, id := range event.Messages {
-			b.forgetRecent(id)
-		}
-	})
+	s.AddHandler(b.reactionAdd)
+	s.AddHandler(b.reactionRemove)
+	s.AddHandler(b.reactionRemoveAll)
+	s.AddHandler(b.reactionRemoveEmoji)
+	s.AddHandler(b.messageDelete)
+	s.AddHandler(b.messageDeleteBulk)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -263,46 +255,6 @@ func getOption(options []*dg.ApplicationCommandInteractionDataOption, name strin
 func textOption(options []*dg.ApplicationCommandInteractionDataOption, name string) string {
 	text, _ := getOption(options, name).(string)
 	return text
-}
-
-// discordgo does not expose the remove-one-emoji event as a typed event.
-func (b *bot) gatewayBoardEvent(_ *dg.Session, event *dg.Event) {
-	switch event.Type {
-	case "MESSAGE_REACTION_ADD":
-		data := event.Struct.(*dg.MessageReactionAdd)
-		if data.Member != nil && data.Member.User != nil {
-			b.enqueueBoardEvent(boardEvent{kind: addReaction, reaction: *data.MessageReaction, botUser: data.Member.User.Bot})
-		}
-	case "MESSAGE_REACTION_REMOVE":
-		data := event.Struct.(*dg.MessageReactionRemove)
-		b.enqueueBoardEvent(boardEvent{kind: removeReaction, reaction: *data.MessageReaction})
-	case "MESSAGE_REACTION_REMOVE_ALL":
-		data := event.Struct.(*dg.MessageReactionRemoveAll)
-		b.enqueueBoardEvent(boardEvent{kind: clearReactions, reaction: *data.MessageReaction})
-	case "MESSAGE_REACTION_REMOVE_EMOJI":
-		var reaction dg.MessageReaction
-		if err := json.Unmarshal(event.RawData, &reaction); err != nil {
-			report(err)
-			return
-		}
-		b.enqueueBoardEvent(boardEvent{kind: clearEmoji, reaction: reaction})
-	case "MESSAGE_DELETE":
-		data := event.Struct.(*dg.MessageDelete)
-		b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: data.ID}})
-	case "MESSAGE_DELETE_BULK":
-		data := event.Struct.(*dg.MessageDeleteBulk)
-		for _, id := range data.Messages {
-			b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: id}})
-		}
-	}
-}
-
-func (b *bot) enqueueBoardEvent(event boardEvent) {
-	b.boardQueueMu.Lock()
-	defer b.boardQueueMu.Unlock()
-	if b.boardEvents != nil {
-		b.boardEvents <- event
-	}
 }
 
 func parseID(id string) uint64 {

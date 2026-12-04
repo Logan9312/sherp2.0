@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -53,6 +54,60 @@ type boardEvent struct {
 	botUser  bool
 }
 
+// Gateway handlers run in arrival order on the gateway goroutine (SyncEvents),
+// so they only enqueue; the board worker applies events in that same order.
+
+func (b *bot) reactionAdd(_ *dg.Session, event *dg.MessageReactionAdd) {
+	if event.Member != nil && event.Member.User != nil {
+		b.enqueueBoardEvent(boardEvent{kind: addReaction, reaction: *event.MessageReaction, botUser: event.Member.User.Bot})
+	}
+}
+
+func (b *bot) reactionRemove(_ *dg.Session, event *dg.MessageReactionRemove) {
+	b.enqueueBoardEvent(boardEvent{kind: removeReaction, reaction: *event.MessageReaction})
+}
+
+func (b *bot) reactionRemoveAll(_ *dg.Session, event *dg.MessageReactionRemoveAll) {
+	b.enqueueBoardEvent(boardEvent{kind: clearReactions, reaction: *event.MessageReaction})
+}
+
+// discordgo v0.29 has no typed MESSAGE_REACTION_REMOVE_EMOJI event, so decode
+// it from the raw *dg.Event that discordgo dispatches for every gateway event.
+func (b *bot) reactionRemoveEmoji(_ *dg.Session, event *dg.Event) {
+	if event.Type != "MESSAGE_REACTION_REMOVE_EMOJI" {
+		return
+	}
+	var reaction dg.MessageReaction
+	if err := json.Unmarshal(event.RawData, &reaction); err != nil {
+		report(err)
+		return
+	}
+	b.enqueueBoardEvent(boardEvent{kind: clearEmoji, reaction: reaction})
+}
+
+func (b *bot) messageDelete(_ *dg.Session, event *dg.MessageDelete) {
+	b.forgetRecent(event.ID)
+	if event.BeforeDelete != nil {
+		go b.captureDeleted(event.BeforeDelete)
+	}
+	b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: event.ID}})
+}
+
+func (b *bot) messageDeleteBulk(_ *dg.Session, event *dg.MessageDeleteBulk) {
+	for _, id := range event.Messages {
+		b.forgetRecent(id)
+		b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: id}})
+	}
+}
+
+func (b *bot) enqueueBoardEvent(event boardEvent) {
+	b.boardQueueMu.Lock()
+	defer b.boardQueueMu.Unlock()
+	if b.boardEvents != nil {
+		b.boardEvents <- event
+	}
+}
+
 type postKey struct {
 	board   string
 	message uint64
@@ -69,27 +124,38 @@ func (b *bot) threshold(board board, e *dg.Emoji) (int, bool) {
 	if board.key != "onphone" {
 		return 0, false
 	}
-	if e.ID == "" {
+	if e.ID == "" || b.emojiUsable(e.ID) {
 		return board.other, true
 	}
+	return 0, false
+}
+
+// emojiUsable mirrors discord.py's Emoji.is_usable for a custom emoji in any cached guild.
+func (b *bot) emojiUsable(id string) bool {
 	state := b.session.State
-	state.RLock()
-	defer state.RUnlock()
-	for _, guild := range state.Guilds {
-		for _, emoji := range guild.Emojis {
-			if emoji.ID == e.ID && emoji.Available {
-				if len(emoji.Roles) == 0 {
-					return board.other, true
-				}
-				for _, m := range guild.Members {
-					if state.User != nil && m.User != nil && m.User.ID == state.User.ID {
-						return board.other, slices.ContainsFunc(m.Roles, func(id string) bool { return slices.Contains(emoji.Roles, id) })
-					}
+	var guild, self string
+	var roles []string
+	found := func() bool {
+		state.RLock()
+		defer state.RUnlock()
+		if state.User != nil {
+			self = state.User.ID
+		}
+		for _, g := range state.Guilds {
+			for _, emoji := range g.Emojis {
+				if emoji.ID == id && emoji.Available {
+					guild, roles = g.ID, emoji.Roles
+					return true
 				}
 			}
 		}
+		return false
+	}()
+	if !found || len(roles) == 0 {
+		return found
 	}
-	return 0, false
+	me, err := state.Member(guild, self)
+	return err == nil && slices.ContainsFunc(me.Roles, func(role string) bool { return slices.Contains(roles, role) })
 }
 
 func (b *bot) handleBoardEvent(event boardEvent) {
