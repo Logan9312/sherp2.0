@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serenity::all::*;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     Bot, Context,
@@ -18,7 +18,7 @@ pub struct BoardSpec {
     key: &'static str,
     label: &'static str,
     title: &'static str,
-    channel: ChannelId,
+    channel: GenericChannelId,
     emoji: String,
     threshold: u64,
     other: Option<u64>,
@@ -35,7 +35,7 @@ impl BoardSpec {
                 key: "onphone",
                 label: "starboard",
                 title: "OnPhone Leaderboard",
-                channel: ChannelId::new(star.channel),
+                channel: GenericChannelId::new(star.channel),
                 emoji: star.onphone_emoji.as_ref().unwrap_or(&star.emoji).clone(),
                 threshold: star.onphone_threshold,
                 other: Some(star.other_threshold),
@@ -46,7 +46,7 @@ impl BoardSpec {
                 key: "ban",
                 label: "wall of shame",
                 title: "Wall of Shame Leaderboard",
-                channel: ChannelId::new(shame.channel),
+                channel: GenericChannelId::new(shame.channel),
                 emoji: shame.ban_emoji.as_ref().unwrap_or(&shame.emoji).clone(),
                 threshold: shame.ban_threshold,
                 other: None,
@@ -77,7 +77,7 @@ fn usable_emoji(ctx: &Context, id: EmojiId) -> bool {
     ctx.cache.guilds().into_iter().any(|guild_id| {
         ctx.cache.guild(guild_id).is_some_and(|guild| {
             guild.emojis.get(&id).is_some_and(|emoji| {
-                emoji.available
+                emoji.available()
                     && (emoji.roles.is_empty()
                         || guild.members.get(&bot_id).is_some_and(|bot| {
                             emoji.roles.iter().any(|role| bot.roles.contains(role))
@@ -97,7 +97,7 @@ pub enum ReactionAction {
 #[derive(Deserialize)]
 pub struct ReactionEvent {
     guild_id: Option<GuildId>,
-    channel_id: ChannelId,
+    channel_id: GenericChannelId,
     message_id: MessageId,
     emoji: ReactionType,
     user_id: Option<UserId>,
@@ -123,29 +123,27 @@ pub enum BoardEvent {
 }
 
 impl BoardEvent {
-    pub fn from_dispatch(name: &str, payload: &RawValue) -> Result<Option<Self>> {
-        let action = match name {
-            "MESSAGE_REACTION_ADD" => ReactionAction::Add,
-            "MESSAGE_REACTION_REMOVE" => ReactionAction::Remove,
-            "MESSAGE_REACTION_REMOVE_EMOJI" => ReactionAction::ClearEmoji,
-            "MESSAGE_REACTION_REMOVE_ALL" => {
-                let event: ReactionRemoveAllEvent = serde_json::from_str(payload.get())?;
-                return Ok(Some(Self::Clear(event.message_id)));
-            }
-            "MESSAGE_DELETE" => {
-                let event: MessageDeleteEvent = serde_json::from_str(payload.get())?;
-                return Ok(Some(Self::Delete(vec![event.message_id])));
-            }
-            "MESSAGE_DELETE_BULK" => {
-                let event: MessageDeleteBulkEvent = serde_json::from_str(payload.get())?;
-                return Ok(Some(Self::Delete(event.ids)));
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(Self::Reaction(
+    pub fn reaction(action: ReactionAction, reaction: &Reaction) -> Self {
+        Self::Reaction(
             action,
-            serde_json::from_str(payload.get())?,
-        )))
+            ReactionEvent {
+                guild_id: reaction.guild_id,
+                channel_id: reaction.channel_id,
+                message_id: reaction.message_id,
+                emoji: reaction.emoji.clone(),
+                user_id: reaction.user_id,
+                member: reaction.member.as_ref().map(|member| ReactionMember {
+                    user: Reactor {
+                        id: member.user.id,
+                        bot: member.user.bot(),
+                    },
+                }),
+            },
+        )
+    }
+
+    pub fn reaction_from_payload(action: ReactionAction, payload: &RawValue) -> Result<Self> {
+        Ok(Self::Reaction(action, serde_json::from_str(payload.get())?))
     }
 }
 
@@ -153,11 +151,21 @@ type Fallback = HashMap<(&'static str, u64), BoardPost>;
 
 pub async fn process_events(
     bot: Arc<Bot>,
-    ctx: Arc<Context>,
-    mut events: mpsc::Receiver<BoardEvent>,
+    mut events: mpsc::Receiver<(Context, BoardEvent)>,
+    mut stop: oneshot::Receiver<()>,
 ) {
     let mut fallback = Fallback::new();
-    while let Some(event) = events.recv().await {
+    let mut stopping = false;
+    loop {
+        let next = tokio::select! {
+            _ = &mut stop, if !stopping => {
+                events.close();
+                stopping = true;
+                continue;
+            }
+            event = events.recv() => event,
+        };
+        let Some((ctx, event)) = next else { break };
         for board in &bot.boards {
             report(
                 bot.apply_board_event(&ctx, board, &event, &mut fallback)
@@ -186,7 +194,7 @@ impl Bot {
         let Some(post) = self.post(board, id, fallback) else {
             return Ok(());
         };
-        if let Err(err) = ChannelId::new(post.channel)
+        if let Err(err) = GenericChannelId::new(post.channel)
             .delete_message(&ctx.http, MessageId::new(post.id))
             .await
             && !is_status(&err, 404)
@@ -247,7 +255,7 @@ impl Bot {
         }
         let post = self.post(board, id, fallback);
         if action == ReactionAction::Add {
-            if event.member.is_none() || nsfw(ctx, event.channel_id).await? {
+            if event.member.is_none() || nsfw(ctx, event.channel_id, guild).await? {
                 return Ok(());
             }
         } else if post.is_none() {
@@ -259,7 +267,7 @@ impl Bot {
             .get_message(event.channel_id, event.message_id)
             .await?;
         source.guild_id = Some(guild);
-        let author = (!source.author.bot).then_some(source.author.id.get());
+        let author = (!source.author.bot()).then_some(source.author.id.get());
         if action == ReactionAction::Add {
             let Some(reaction) = source
                 .reactions
@@ -284,9 +292,9 @@ impl Bot {
             return self.drop_post(ctx, board, id, fallback).await;
         };
         if let Some(post) = post {
-            ChannelId::new(post.channel)
+            GenericChannelId::new(post.channel)
                 .edit_message(
-                    ctx,
+                    &ctx.http,
                     MessageId::new(post.id),
                     EditMessage::new().content(title),
                 )
@@ -306,7 +314,7 @@ impl Bot {
         if !persisted {
             fallback.insert((board.key, id), post);
         }
-        copy.react(ctx, event.emoji.clone()).await?;
+        copy.react(&ctx.http, event.emoji.clone()).await?;
         Ok(())
     }
 
@@ -375,11 +383,6 @@ impl Bot {
                                 .get(&id)
                                 .map(|member| escape_markdown(member.display_name()))
                         })
-                        .or_else(|| {
-                            ctx.cache
-                                .user(id)
-                                .map(|user| escape_markdown(user.display_name()))
-                        })
                         .unwrap_or_else(|| format!("<@{id}>"));
                     let points = format_points(entry.score.points);
                     let rank = entry.rank;
@@ -399,17 +402,18 @@ impl Bot {
             )));
         if let (Some(me), Source::Message(message)) = (me, &request.source) {
             let dm = async {
-                let channel = UserId::new(me).create_dm_channel(request.ctx).await?;
+                let channel = UserId::new(me).create_dm_channel(&request.ctx.http).await?;
                 channel
                     .id
-                    .send_message(request.ctx, CreateMessage::new().embed(embed))
+                    .widen()
+                    .send_message(&request.ctx.http, CreateMessage::new().embed(embed))
                     .await
             };
             match dm.await {
                 Ok(_) => return Ok(()),
                 Err(err) if is_status(&err, 403) => {
                     let reply = message.channel_id.send_message(
-                        request.ctx,
+                        &request.ctx.http,
                         CreateMessage::new().content(format!("I couldn't DM you. Use `/{name}` to see your position privately."))
                             .reference_message(*message).allowed_mentions(CreateAllowedMentions::new().replied_user(false)),
                     ).await?;
@@ -431,18 +435,18 @@ fn is_status(err: &serenity::Error, status: u16) -> bool {
     matches!(err, serenity::Error::Http(HttpError::UnsuccessfulRequest(response)) if response.status_code.as_u16() == status)
 }
 
-async fn nsfw(ctx: &Context, channel: ChannelId) -> Result<bool> {
-    let Channel::Guild(channel) = channel.to_channel(ctx).await? else {
-        return Ok(false);
+async fn nsfw(ctx: &Context, channel: GenericChannelId, guild: GuildId) -> Result<bool> {
+    let channel = match channel.to_channel(ctx, Some(guild)).await? {
+        Channel::GuildViewable(channel) => Some(channel),
+        Channel::GuildThread(thread) => thread
+            .parent_id
+            .widen()
+            .to_channel(ctx, Some(guild))
+            .await?
+            .guild(),
+        _ => None,
     };
-    if matches!(
-        channel.kind,
-        ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
-    ) && let Some(parent) = channel.parent_id
-    {
-        return Ok(matches!(parent.to_channel(ctx).await?, Channel::Guild(parent) if parent.nsfw));
-    }
-    Ok(channel.nsfw)
+    Ok(channel.is_some_and(|channel| channel.nsfw))
 }
 
 fn board_title(ctx: &Context, board: &BoardSpec, message: &Message) -> Option<String> {
@@ -482,10 +486,11 @@ async fn create_post(
         .color(board.color)
         .author(CreateEmbedAuthor::new(author_name(source)).icon_url(author_avatar(source)));
     if let Some(image) = image(source) {
-        main = main.image(image);
+        main = main.image(image, None);
     }
     let mut embeds = Vec::new();
-    let mut buttons = vec![CreateButton::new_link(source.link()).label("Jump")];
+    let mut buttons = vec![CreateButton::new_link(source.link().to_string()).label("Jump")];
+    let fetched;
     if source.kind == MessageType::InlineReply
         && let Some(reference) = &source.message_reference
         && let Some(id) = reference.message_id
@@ -497,7 +502,6 @@ async fn create_post(
             .map_or_else(|| "@me".into(), |id| id.to_string());
         let context = format!("https://discord.com/channels/{guild}/{channel}/{id}");
         buttons.push(CreateButton::new_link(context).label("Context"));
-        let fetched;
         let reply = match &source.referenced_message {
             Some(reply) => Some(reply.as_ref()),
             None => {
@@ -512,7 +516,7 @@ async fn create_post(
                         .title("Reply to this message:")
                         .description(&reply.content)
                         .color(board.color)
-                        .image(image),
+                        .image(image, None),
                 );
             } else if !reply.content.is_empty() {
                 main = main.field("Reply to the message:", &reply.content, false);
@@ -523,8 +527,10 @@ async fn create_post(
     let payload = CreateMessage::new()
         .content(title)
         .embeds(embeds)
-        .components(vec![CreateActionRow::Buttons(buttons)]);
-    match board.channel.send_message(ctx, payload.clone()).await {
+        .components(vec![CreateComponent::ActionRow(CreateActionRow::Buttons(
+            buttons.into(),
+        ))]);
+    match board.channel.send_message(&ctx.http, payload.clone()).await {
         Ok(copy) => Ok(copy),
         Err(err) => {
             report(Err(err));
@@ -535,10 +541,10 @@ async fn create_post(
             };
             let fallback = CreateEmbed::new().description(format!(
                 "I would love to {label} your message but I don't have access to that channel. Please {} my petition", board.emoji
-            )).color(0xf1c40f).image("https://media1.tenor.com/m/zdkG7NnnREoAAAAd/propaganda.gif");
+            )).color(0xf1c40f).image("https://media1.tenor.com/m/zdkG7NnnREoAAAAd/propaganda.gif", None);
             Ok(source
                 .channel_id
-                .send_message(ctx, payload.add_embed(fallback))
+                .send_message(&ctx.http, payload.add_embed(fallback))
                 .await?)
         }
     }
@@ -614,8 +620,8 @@ mod tests {
         }"#
             .into(),
         )?;
-        let event = BoardEvent::from_dispatch("MESSAGE_REACTION_REMOVE_EMOJI", &payload)?;
-        let Some(BoardEvent::Reaction(ReactionAction::ClearEmoji, reaction)) = event else {
+        let event = BoardEvent::reaction_from_payload(ReactionAction::ClearEmoji, &payload)?;
+        let BoardEvent::Reaction(ReactionAction::ClearEmoji, reaction) = event else {
             panic!("expected an emoji clear");
         };
         assert!(reaction.user_id.is_none());

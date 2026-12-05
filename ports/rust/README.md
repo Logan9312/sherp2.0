@@ -1,11 +1,15 @@
 # Sherpbot in Rust
 
-Run from the repository root with Rust 1.89 or later and a C compiler for SQLite.
+Run from the repository root with Rust 1.95 or later and a C compiler for SQLite.
 
 ```sh
 cargo build --release --locked --manifest-path ports/rust/Cargo.toml
 ./ports/rust/target/release/sherp-rust
 ```
+
+The port pins a Serenity development commit with a patch that passes undecodable
+gateway events to raw handlers. This lets the bot handle Discord's emoji clears
+and partial message edits in gateway order.
 
 Set `BOT_TOKEN` in the environment or in `.env`. Use the existing
 `bot_config.toml`, `data/` and `attachments/`. If you use Google Sheets for

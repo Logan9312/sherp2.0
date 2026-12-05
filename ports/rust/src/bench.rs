@@ -43,7 +43,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let d = Data::load()?;
         let db = Store::open(path)?;
         let cache = Cache::new();
-        let http = Http::new("offline");
+        let http = Http::new("offline.test.token".parse()?);
         let rss_kib = resident_kib(measure_memory)?;
         black_box((&cache, &http, &db));
         let commands = d.registration.global.len() + d.registration.guild.len();

@@ -4,6 +4,8 @@ use std::{
 };
 
 use anyhow::Result;
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serenity::all::*;
 
 use crate::{
@@ -41,7 +43,7 @@ pub async fn capture(bot: Arc<Bot>, message: Message) {
                 response.bytes().await
             };
             optional(contents.await).map(|content| SavedAttachment {
-                filename: attachment.filename.clone(),
+                filename: attachment.filename.to_string(),
                 content: Arc::from(&content[..]),
             })
         }
@@ -69,7 +71,7 @@ pub async fn capture(bot: Arc<Bot>, message: Message) {
 }
 
 impl Bot {
-    fn remove_deleted(&self, channel: ChannelId, id: MessageId) {
+    fn remove_deleted(&self, channel: GenericChannelId, id: MessageId) {
         let mut all = self.deleted.lock().unwrap();
         if let Some(records) = all.get_mut(&channel) {
             records.retain(|record| record.message.id != id);
@@ -104,15 +106,13 @@ impl Bot {
                     .color(0x00ff00)
                     .author(author),
             ];
-            embeds.extend(
-                record.files.iter().take(9).map(|file| {
-                    CreateEmbed::new().image(format!("attachment://{}", file.filename))
-                }),
-            );
+            embeds.extend(record.files.iter().take(9).map(|file| {
+                CreateEmbed::new().image(format!("attachment://{}", file.filename), None)
+            }));
             let files = record
                 .files
                 .iter()
-                .map(|file| CreateAttachment::bytes(file.content.to_vec(), &file.filename))
+                .map(|file| CreateAttachment::bytes(file.content.to_vec(), file.filename.clone()))
                 .collect();
             request.send("", embeds, files, false).await?;
             sent = true;
@@ -149,9 +149,46 @@ impl RecentMessages {
         Some(message)
     }
 
-    pub fn update(&mut self, update: MessageUpdateEvent) {
+    pub fn update(&mut self, update: &Message) {
         if let Some(message) = self.messages.get_mut(&update.id) {
-            update.apply_to_message(message);
+            message.content.clone_from(&update.content);
+            message.attachments.clone_from(&update.attachments);
+            message.author.clone_from(&update.author);
+            if update.member.is_some() {
+                message.member.clone_from(&update.member);
+            }
         }
+    }
+
+    pub fn update_partial(&mut self, payload: &RawValue) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Update<'a> {
+            id: MessageId,
+            #[serde(borrow)]
+            content: Option<&'a RawValue>,
+            #[serde(borrow)]
+            attachments: Option<&'a RawValue>,
+            #[serde(borrow)]
+            author: Option<&'a RawValue>,
+            #[serde(borrow)]
+            member: Option<&'a RawValue>,
+        }
+
+        let update = Update::deserialize(payload)?;
+        if let Some(message) = self.messages.get_mut(&update.id) {
+            if let Some(content) = update.content {
+                message.content = Deserialize::deserialize(content)?;
+            }
+            if let Some(attachments) = update.attachments {
+                message.attachments = Deserialize::deserialize(attachments)?;
+            }
+            if let Some(author) = update.author {
+                message.author = Deserialize::deserialize(author)?;
+            }
+            if let Some(member) = update.member {
+                message.member = Deserialize::deserialize(member)?;
+            }
+        }
+        Ok(())
     }
 }

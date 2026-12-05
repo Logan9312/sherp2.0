@@ -6,11 +6,11 @@ use serenity::all::*;
 use crate::{Bot, Context, report};
 
 pub const SHERP: UserId = UserId::new(212613981465083906);
-const SHERP_REPLY: ChannelId = ChannelId::new(1183281507842924645);
+const SHERP_REPLY: GenericChannelId = GenericChannelId::new(1183281507842924645);
 const SHERP_FOOTER: &str = "Another task completed by the Sherpmail distribution system.";
 const MAIL_ERROR: &str = "❌ An unexpected error has occurred!";
 
-pub fn course_registration() -> CreateCommand {
+pub fn course_registration() -> CreateCommand<'static> {
     let course_subcommand = |name, description| {
         subcommand(name, description).set_sub_options(vec![
             string_option("department", "The department code like CMPUT or MATH", true),
@@ -34,11 +34,15 @@ pub fn course_registration() -> CreateCommand {
         ))
 }
 
-pub fn subcommand(name: &str, description: &str) -> CreateCommandOption {
+pub fn subcommand<'a>(name: &'a str, description: &'a str) -> CreateCommandOption<'a> {
     CreateCommandOption::new(CommandOptionType::SubCommand, name, description)
 }
 
-pub fn string_option(name: &str, description: &str, required: bool) -> CreateCommandOption {
+pub fn string_option<'a>(
+    name: &'a str,
+    description: &'a str,
+    required: bool,
+) -> CreateCommandOption<'a> {
     CreateCommandOption::new(CommandOptionType::String, name, description).required(required)
 }
 
@@ -101,7 +105,7 @@ impl<'a> Request<'a> {
         }
     }
 
-    pub fn channel(&self) -> ChannelId {
+    pub fn channel(&self) -> GenericChannelId {
         match self.source {
             Source::Message(msg) => msg.channel_id,
             Source::Slash(command) => command.channel_id,
@@ -117,7 +121,7 @@ impl<'a> Request<'a> {
 
     pub async fn defer(&mut self) -> Result<()> {
         if let Some(command) = self.interaction() {
-            command.defer(self.ctx).await?;
+            command.defer(&self.ctx.http).await?;
             self.responded = true;
         }
         Ok(())
@@ -126,15 +130,15 @@ impl<'a> Request<'a> {
     pub async fn send(
         &mut self,
         content: &str,
-        embeds: Vec<CreateEmbed>,
-        files: Vec<CreateAttachment>,
+        embeds: Vec<CreateEmbed<'_>>,
+        files: Vec<CreateAttachment<'_>>,
         private: bool,
     ) -> Result<()> {
         match self.source {
             Source::Message(msg) => {
                 msg.channel_id
                     .send_message(
-                        self.ctx,
+                        &self.ctx.http,
                         CreateMessage::new()
                             .content(content)
                             .embeds(embeds)
@@ -145,7 +149,7 @@ impl<'a> Request<'a> {
             Source::Slash(command) if self.responded => {
                 command
                     .create_followup(
-                        self.ctx,
+                        &self.ctx.http,
                         CreateInteractionResponseFollowup::new()
                             .content(content)
                             .embeds(embeds)
@@ -157,7 +161,7 @@ impl<'a> Request<'a> {
             Source::Slash(command) => {
                 command
                     .create_response(
-                        self.ctx,
+                        &self.ctx.http,
                         CreateInteractionResponse::Message(
                             CreateInteractionResponseMessage::new()
                                 .content(content)
@@ -177,7 +181,7 @@ impl<'a> Request<'a> {
         self.send(content, vec![], vec![], false).await
     }
 
-    pub async fn embed(&mut self, embed: CreateEmbed) -> Result<()> {
+    pub async fn embed(&mut self, embed: CreateEmbed<'_>) -> Result<()> {
         self.send("", vec![embed], vec![], false).await
     }
 }
@@ -273,7 +277,7 @@ impl Bot {
                 value: CommandDataOptionValue::SubCommand(options),
                 ..
             }) => (name.as_str(), options.as_slice()),
-            _ => ("", &command.data.options[..]),
+            _ => ("", command.data.options.as_slice()),
         };
         self.command(&mut request, name, action, options).await
     }
@@ -287,15 +291,17 @@ impl Bot {
     ) -> Result<()> {
         let data = &self.data;
         if let Some(photo) = data.photos.get(name) {
+            let path = photo
+                .file
+                .as_ref()
+                .map(|file| Path::new("attachments").join(file));
             let embed = CreateEmbed::new()
                 .title(&photo.title)
                 .description(&photo.description)
                 .color(3447003)
-                .image(&photo.image);
-            let files = match &photo.file {
-                Some(file) => {
-                    vec![CreateAttachment::path(Path::new("attachments").join(file)).await?]
-                }
+                .image(&photo.image, None);
+            let files = match path.as_deref() {
+                Some(path) => vec![CreateAttachment::path(path)?],
                 None => vec![],
             };
             return request.send("", vec![embed], files, false).await;
@@ -433,7 +439,9 @@ impl Bot {
         );
         let mut embed = CreateEmbed::new().title(title);
         if let Some(slogan) = self.data.ship_slogan(compatibility) {
-            embed = embed.description(&slogan.message).thumbnail(&slogan.image);
+            embed = embed
+                .description(&slogan.message)
+                .thumbnail(&slogan.image, None);
         }
         request.embed(embed).await
     }
@@ -463,12 +471,17 @@ pub fn author_avatar(message: &Message) -> String {
     }
 }
 
-fn mail(title: &str, body: &str, footer: &str, color: u32) -> CreateEmbed {
+fn mail(
+    title: impl Into<Cow<'static, str>>,
+    body: &str,
+    footer: &str,
+    color: u32,
+) -> CreateEmbed<'static> {
     CreateEmbed::new()
         .title(title)
-        .description(body)
+        .description(body.to_owned())
         .color(color)
-        .footer(CreateEmbedFooter::new(footer))
+        .footer(CreateEmbedFooter::new(footer.to_owned()))
 }
 
 async fn send_sherpmail(request: &mut Request<'_>, body: &str) -> Result<()> {
@@ -476,7 +489,7 @@ async fn send_sherpmail(request: &mut Request<'_>, body: &str) -> Result<()> {
     let user = request.user();
     let footer = format!("From: {} | UID: {}", user.tag(), user.id);
     let incoming = mail(
-        &format!(
+        format!(
             "📬 You've got mail! **@{}** sent you the following:",
             user.name
         ),
@@ -485,9 +498,10 @@ async fn send_sherpmail(request: &mut Request<'_>, body: &str) -> Result<()> {
         0xf1c40f,
     );
     let send = async {
-        let dm = SHERP.create_dm_channel(request.ctx).await?;
+        let dm = SHERP.create_dm_channel(&request.ctx.http).await?;
         dm.id
-            .send_message(request.ctx, CreateMessage::new().embed(incoming))
+            .widen()
+            .send_message(&request.ctx.http, CreateMessage::new().embed(incoming))
             .await?;
         Ok::<_, serenity::Error>(())
     };
@@ -522,7 +536,7 @@ async fn forward_sherp_reply(ctx: &Context, msg: &Message) -> Result<()> {
         .reference_message(msg)
         .allowed_mentions(CreateAllowedMentions::new().replied_user(false));
     let response = match SHERP_REPLY
-        .send_message(ctx, CreateMessage::new().embed(incoming))
+        .send_message(&ctx.http, CreateMessage::new().embed(incoming))
         .await
     {
         Ok(_) => response.embed(outgoing),
@@ -531,6 +545,6 @@ async fn forward_sherp_reply(ctx: &Context, msg: &Message) -> Result<()> {
             response.content(MAIL_ERROR)
         }
     };
-    msg.channel_id.send_message(ctx, response).await?;
+    msg.channel_id.send_message(&ctx.http, response).await?;
     Ok(())
 }

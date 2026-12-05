@@ -21,7 +21,7 @@ const FAQ_ERROR: &str = "Failed to reach the FAQ sheet. Please try again later."
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SHEETS_SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets";
 
-pub fn registration() -> CreateCommand {
+pub fn registration() -> CreateCommand<'static> {
     CreateCommand::new("faq")
         .kind(CommandType::ChatInput)
         .description("…")
@@ -340,7 +340,7 @@ impl Bot {
                     .and_then(|guild| {
                         guild
                             .roles
-                            .values()
+                            .iter()
                             .find(|role| role.name == self.config.faq.admin_role_name)
                             .map(|role| role.id)
                     })
