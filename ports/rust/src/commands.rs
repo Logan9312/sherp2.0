@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use anyhow::{Result, anyhow};
 use serenity::all::*;
@@ -9,6 +9,63 @@ pub const SHERP: UserId = UserId::new(212613981465083906);
 const SHERP_REPLY: ChannelId = ChannelId::new(1183281507842924645);
 const SHERP_FOOTER: &str = "Another task completed by the Sherpmail distribution system.";
 const MAIL_ERROR: &str = "❌ An unexpected error has occurred!";
+
+pub fn course_registration() -> CreateCommand {
+    let course_subcommand = |name, description| {
+        subcommand(name, description).set_sub_options(vec![
+            string_option("department", "The department code like CMPUT or MATH", true),
+            string_option(
+                "course",
+                "The course code like 229 or 225 for CMPUT 229 or MATH 225",
+                true,
+            ),
+        ])
+    };
+    CreateCommand::new("course")
+        .kind(CommandType::ChatInput)
+        .description("…")
+        .add_option(course_subcommand(
+            "prereq",
+            "Get prerequisites for a given course.",
+        ))
+        .add_option(course_subcommand(
+            "desc",
+            "Get the description for a given course.",
+        ))
+}
+
+pub fn subcommand(name: &str, description: &str) -> CreateCommandOption {
+    CreateCommandOption::new(CommandOptionType::SubCommand, name, description)
+}
+
+pub fn string_option(name: &str, description: &str, required: bool) -> CreateCommandOption {
+    CreateCommandOption::new(CommandOptionType::String, name, description).required(required)
+}
+
+#[cfg(test)]
+#[test]
+fn command_builders_match_the_shared_schemas() -> Result<()> {
+    use serde_json::Value;
+
+    let shared: Value = serde_json::from_str(include_str!("../../shared/commands.json"))?;
+    let guild = shared["guild"].as_array().unwrap();
+    for builder in [course_registration(), crate::faq::registration()] {
+        let actual = serde_json::to_value(builder)?;
+        let expected = guild
+            .iter()
+            .find(|item| item["name"] == actual["name"])
+            .unwrap();
+        for field in ["name", "type", "description"] {
+            assert_eq!(actual[field], expected[field]);
+        }
+        let options = |command: &Value| -> Result<Value> {
+            let typed: Vec<CommandOption> = serde_json::from_value(command["options"].clone())?;
+            Ok(serde_json::to_value(typed)?)
+        };
+        assert_eq!(options(&actual)?, options(expected)?);
+    }
+    Ok(())
+}
 
 pub enum Source<'a> {
     Message(&'a Message),
@@ -159,7 +216,7 @@ impl Bot {
             }
             None => &[&registry.global],
         };
-        let commands: Vec<_> = scopes
+        let commands = scopes
             .iter()
             .flat_map(|scope| scope.iter())
             .filter(|command| {
@@ -167,7 +224,15 @@ impl Bot {
                 (self.faq.is_some() || name != "faq")
                     && (self.store.is_some() || !is_leaderboard(name))
             })
-            .collect();
+            .map(|command| {
+                let definition = match command["name"].as_str() {
+                    Some("course") => course_registration(),
+                    Some("faq") => crate::faq::registration(),
+                    _ => return Ok(Cow::Borrowed(command)),
+                };
+                serde_json::to_value(definition).map(Cow::Owned)
+            })
+            .collect::<serde_json::Result<Vec<_>>>()?;
         let result = match guild {
             Some(id) => ctx.http.create_guild_commands(id, &commands).await?,
             None => ctx.http.create_global_commands(&commands).await?,

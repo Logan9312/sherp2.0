@@ -13,13 +13,44 @@ use tokio::sync::Mutex;
 
 use crate::{
     Bot,
-    commands::{Request, option, text_option},
+    commands::{Request, option, string_option, subcommand, text_option},
     report,
 };
 
 const FAQ_ERROR: &str = "Failed to reach the FAQ sheet. Please try again later.";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SHEETS_SCOPE: &str = "https://www.googleapis.com/auth/spreadsheets";
+
+pub fn registration() -> CreateCommand {
+    CreateCommand::new("faq")
+        .kind(CommandType::ChatInput)
+        .description("…")
+        .add_option(subcommand("list", "view everything in the faq sheet"))
+        .add_option(
+            subcommand("search", "search for a question with a prefix")
+                .add_sub_option(string_option("prefix", "Prefix to search for", true)),
+        )
+        .add_option(
+            subcommand("new", "add a new question to the faq sheet").set_sub_options(vec![
+                string_option("question", "Question to add", true),
+                string_option("answer", "Answer to add", true),
+                string_option("prefix", "Prefix to add", true),
+                string_option("category", "Category to add", false),
+            ]),
+        )
+        .add_option(
+            subcommand("delete", "delete a question from the faq sheet")
+                .add_sub_option(string_option("prefix", "Prefix to delete", true)),
+        )
+        .add_option(
+            subcommand("edit", "edit a question from the faq sheet").set_sub_options(vec![
+                string_option("prefix", "Prefix to edit", true),
+                string_option("question", "Question to edit", false),
+                string_option("answer", "Answer to edit", false),
+                string_option("category", "Category to edit", false),
+            ]),
+        )
+}
 
 #[derive(Deserialize)]
 struct Account {
