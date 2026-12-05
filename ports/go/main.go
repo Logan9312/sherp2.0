@@ -15,26 +15,71 @@ import (
 	"syscall"
 	"time"
 
-	dg "github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo"
+	disgobot "github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/bot/handlers"
+	"github.com/disgoorg/disgo/cache"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/joho/godotenv"
 )
 
 type bot struct {
-	session       *dg.Session
+	client        *disgobot.Client
 	data          *data
 	cfg           config
 	store         *store
 	faq           *sheet
-	client        *http.Client
-	appID         string
+	http          *http.Client
+	commands      map[string]func(*request) error
 	syncMu        sync.Mutex
 	boardQueueMu  sync.Mutex
 	boardEvents   chan boardEvent
 	boardFallback map[postKey]boardPost
-	recent        [][2]string
+	recent        recentMessages
 	deletedMu     sync.Mutex
 	snipeMu       sync.Mutex
-	deleted       map[string][]deletedMessage
+	deleted       map[snowflake.ID][]deletedMessage
+}
+
+func newBot(cfg config, d *data, db *store, client *http.Client) *bot {
+	b := &bot{data: d, cfg: cfg, store: db, http: client, boardEvents: make(chan boardEvent, 256),
+		boardFallback: make(map[postKey]boardPost), deleted: make(map[snowflake.ID][]deletedMessage)}
+	b.commands = b.sharedCommands()
+	return b
+}
+
+// connect builds the Disgo client. Listeners run in gateway order, so the
+// board handlers can queue events without extra synchronization.
+func (b *bot) connect(token string) error {
+	gatewayHandlers := handlers.GetGatewayHandlers()
+	gatewayHandlers[gateway.EventTypeMessageDeleteBulk] = disgobot.NewGatewayEventHandler(gateway.EventTypeMessageDeleteBulk, b.messageDeleteBulk)
+	client, err := disgo.New(token,
+		disgobot.WithGatewayConfigOpts(gateway.WithIntents(gateway.IntentsAll)),
+		disgobot.WithRestClientConfigOpts(rest.WithHTTPClient(b.http)),
+		disgobot.WithCacheConfigOpts(
+			cache.WithCaches(cache.FlagGuilds, cache.FlagChannels, cache.FlagMembers, cache.FlagRoles, cache.FlagEmojis, cache.FlagMessages),
+			cache.WithMessageCachePolicy(b.recent.admit),
+		),
+		disgobot.WithEventManagerConfigOpts(disgobot.WithGatewayHandlers(gatewayHandlers)),
+		disgobot.WithEventListeners(b.router()),
+		disgobot.WithEventListenerFunc(b.ready),
+		disgobot.WithEventListenerFunc(b.message),
+		disgobot.WithEventListenerFunc(b.reactionAdd),
+		disgobot.WithEventListenerFunc(b.reactionRemove),
+		disgobot.WithEventListenerFunc(b.reactionRemoveAll),
+		disgobot.WithEventListenerFunc(b.reactionRemoveEmoji),
+		disgobot.WithEventListenerFunc(b.messageDelete),
+	)
+	if err != nil {
+		return err
+	}
+	b.client = client
+	b.recent.caches = client.Caches
+	return nil
 }
 
 func run() error {
@@ -61,34 +106,19 @@ func run() error {
 		defer db.db.Close()
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
-	b := &bot{data: d, cfg: cfg, store: db, client: client,
-		boardEvents: make(chan boardEvent, 256), boardFallback: make(map[postKey]boardPost), deleted: make(map[string][]deletedMessage)}
+	b := newBot(cfg, d, db, client)
 	if cfg.FAQ.URL != "" {
 		b.faq, err = openSheet(cfg.FAQ.URL, client)
 		if err != nil {
 			slog.Error("open FAQ sheet", "error", err)
 		}
 	}
-
-	s, err := dg.New("Bot " + token)
-	if err != nil {
+	if err := b.connect(token); err != nil {
 		return err
 	}
-	b.session = s
-	s.Client = client
-	s.Identify.Intents = dg.IntentsAll
-	s.State.MaxMessageCount = 1000
-	// Queue board events on the gateway thread to preserve their arrival order.
-	s.SyncEvents = true
-	s.AddHandler(b.ready)
-	s.AddHandler(b.message)
-	s.AddHandler(b.interaction)
-	s.AddHandler(b.reactionAdd)
-	s.AddHandler(b.reactionRemove)
-	s.AddHandler(b.reactionRemoveAll)
-	s.AddHandler(b.reactionRemoveEmoji)
-	s.AddHandler(b.messageDelete)
-	s.AddHandler(b.messageDeleteBulk)
+	if id := snowflake.GetEnv("DISCORD_APP_ID"); id != 0 {
+		b.client.ApplicationID = id
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -100,10 +130,12 @@ func run() error {
 			b.handleBoardEvent(event)
 		}
 	}()
-	err = s.Open()
+	err = b.client.OpenGateway(ctx)
 	if err == nil {
 		<-ctx.Done()
-		err = s.Close()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		b.client.Close(closeCtx)
+		cancel()
 	}
 	b.boardQueueMu.Lock()
 	close(b.boardEvents)
@@ -120,72 +152,58 @@ func main() {
 	}
 }
 
-func (b *bot) ready(_ *dg.Session, event *dg.Ready) {
-	id := os.Getenv("DISCORD_APP_ID")
-	if id == "" && event.Application != nil {
-		id = event.Application.ID
-	}
-	if id == "" {
-		id = event.User.ID
-	}
+func (b *bot) ready(*events.Ready) {
 	go func() {
 		b.syncMu.Lock()
 		defer b.syncMu.Unlock()
-		b.appID = id
 		for _, guild := range b.cfg.General.GuildIDs {
-			key := strconv.FormatUint(guild, 10)
-			count, err := b.sync(key)
+			count, err := b.sync(snowflake.ID(guild))
 			if err != nil {
-				slog.Error("sync slash commands", "guild", key, "error", err)
+				slog.Error("sync slash commands", "guild", guild, "error", err)
 			} else {
-				slog.Info("synced slash commands", "guild", key, "count", count)
+				slog.Info("synced slash commands", "guild", guild, "count", count)
 			}
 		}
 	}()
 }
 
-func (b *bot) sync(guild string) (int, error) {
+// sync publishes the guild commands to a configured guild, or the global
+// commands when guild is zero.
+func (b *bot) sync(guild snowflake.ID) (int, error) {
 	commands := b.data.registration.Guild
-	if guild == "" {
+	if guild == 0 {
 		commands = b.data.registration.Global
 		if len(b.cfg.General.GuildIDs) == 0 {
 			commands = slices.Concat(commands, b.data.registration.Guild)
 		}
-	} else if !containsGuild(b.cfg.General.GuildIDs, guild) {
-		commands = []*dg.ApplicationCommand{}
+	} else if !slices.Contains(b.cfg.General.GuildIDs, uint64(guild)) {
+		commands = nil
 	}
-	filtered := make([]*dg.ApplicationCommand, 0, len(commands))
+	creates := make([]discord.ApplicationCommandCreate, 0, len(commands))
 	for _, command := range commands {
-		if command.Name == "faq" && b.faq == nil {
+		if command.Name == "faq" && b.faq == nil || b.store == nil && isLeaderboard(command.Name) {
 			continue
 		}
-		if b.store == nil && isLeaderboard(command.Name) {
-			continue
-		}
-		filtered = append(filtered, command)
+		creates = append(creates, command.SlashCommandCreate)
 	}
-	result, err := b.session.ApplicationCommandBulkOverwrite(b.appID, guild, filtered)
+	var result []discord.ApplicationCommand
+	var err error
+	if guild == 0 {
+		result, err = b.client.Rest.SetGlobalCommands(b.client.ApplicationID, creates)
+	} else {
+		result, err = b.client.Rest.SetGuildCommands(b.client.ApplicationID, guild, creates)
+	}
 	return len(result), err
 }
 
-func containsGuild(ids []uint64, guild string) bool {
-	for _, id := range ids {
-		if strconv.FormatUint(id, 10) == guild {
-			return true
-		}
-	}
-	return false
-}
-
-func (b *bot) message(_ *dg.Session, event *dg.MessageCreate) {
-	m := *event.Message
-	b.remember(&m)
-	if m.Author == nil || m.Author.Bot {
+func (b *bot) message(event *events.MessageCreate) {
+	m := event.Message
+	if m.Author.Bot {
 		return
 	}
 	go func() {
-		r := request{bot: b, message: &m}
-		if m.GuildID == "" && m.Author.ID == sherpID {
+		r := request{bot: b, message: m}
+		if m.GuildID == nil && m.Author.ID == sherpID {
 			b.forwardSherpReply(&r)
 		}
 		if reply := b.data.staticReply(m.Content); reply != "" {
@@ -203,27 +221,12 @@ func (b *bot) message(_ *dg.Session, event *dg.MessageCreate) {
 					break
 				}
 			}
-			report(b.command(&r, name, "", nil))
+			if name == "help" {
+				report(b.help(&r))
+			} else if command, ok := b.commands[name]; ok {
+				report(command(&r))
+			}
 		}
-	}()
-}
-
-func (b *bot) interaction(_ *dg.Session, event *dg.InteractionCreate) {
-	if event.Type != dg.InteractionApplicationCommand {
-		return
-	}
-	command := event.ApplicationCommandData()
-	name, action, options := command.Name, "", command.Options
-	if len(options) > 0 && options[0].Type == dg.ApplicationCommandOptionSubCommand {
-		action, options = options[0].Name, options[0].Options
-	}
-	go func() {
-		r := request{bot: b, interaction: event.Interaction}
-		if reply, ok := b.data.commands["?"+name]; ok {
-			report(r.text(reply))
-			return
-		}
-		report(b.command(&r, name, action, options))
 	}()
 }
 
@@ -231,44 +234,37 @@ func report(err error) {
 	if err == nil {
 		return
 	}
-	var rest *dg.RESTError
-	if errors.As(err, &rest) && rest.Response != nil {
-		code := 0
-		if rest.Message != nil {
-			code = rest.Message.Code
-		}
-		slog.Error("Discord request failed", "status", rest.Response.StatusCode, "code", code)
+	var restErr *rest.Error
+	if errors.As(err, &restErr) && restErr.Response != nil {
+		slog.Error("Discord request failed", "status", restErr.Response.StatusCode, "code", restErr.Code)
 		return
 	}
 	slog.Error("bot operation failed", "error", err)
 }
 
-func getOption(options []*dg.ApplicationCommandInteractionDataOption, name string) any {
-	for _, opt := range options {
-		if opt.Name == name {
-			return opt.Value
-		}
+func restStatus(err error) int {
+	var restErr *rest.Error
+	if errors.As(err, &restErr) && restErr.Response != nil {
+		return restErr.Response.StatusCode
 	}
-	return nil
-}
-
-func textOption(options []*dg.ApplicationCommandInteractionDataOption, name string) string {
-	text, _ := getOption(options, name).(string)
-	return text
-}
-
-func parseID(id string) uint64 {
-	n, _ := strconv.ParseUint(id, 10, 64)
-	return n
+	return 0
 }
 
 func formatID(id uint64) string {
 	return strconv.FormatUint(id, 10)
 }
 
-func jump(guild, channel, message string) string {
-	if guild == "" {
-		guild = "@me"
+func jump(guild, channel, message snowflake.ID) string {
+	where := "@me"
+	if guild != 0 {
+		where = guild.String()
 	}
-	return fmt.Sprintf("https://discord.com/channels/%s/%s/%s", guild, channel, message)
+	return fmt.Sprintf("https://discord.com/channels/%s/%s/%s", where, channel, message)
+}
+
+func idOrZero(id *snowflake.ID) snowflake.ID {
+	if id == nil {
+		return 0
+	}
+	return *id
 }

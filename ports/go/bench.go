@@ -3,13 +3,14 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	dg "github.com/bwmarrin/discordgo"
 	"github.com/mattn/go-sqlite3"
 )
 
@@ -53,18 +54,18 @@ func benchmark(args []string) error {
 			return err
 		}
 		defer db.db.Close()
-		session, err := dg.New("Bot offline")
-		if err != nil {
+		// The client needs a well-formed token to read the application ID.
+		b := newBot(cfg, d, db, offlineHTTP())
+		if err := b.connect(offlineToken); err != nil {
 			return err
 		}
-		session.Identify.Intents = dg.IntentsAll
 		commands := len(d.registration.Global) + len(d.registration.Guild)
 		report := map[string]any{"guilds": len(cfg.General.GuildIDs), "commands": commands}
 		if err := recordRSS(memory); err != nil {
 			return err
 		}
 		runtime.KeepAlive(d)
-		runtime.KeepAlive(session)
+		runtime.KeepAlive(b)
 		report["rss_kib"] = memory["rss_kib"]
 		return printJSON(report)
 	}
@@ -150,6 +151,27 @@ func benchmark(args []string) error {
 	return printJSON(map[string]any{"elapsed_ns": elapsed.Nanoseconds(), "check": check, "sqlite": version, "rss_kib": memory["rss_kib"]})
 }
 
+// offlineToken is well formed, so Disgo can read an application ID from it.
+const offlineToken = "MTIzNDU2Nzg5.offline.token"
+
+// offlineHTTP answers the GET /gateway request that Disgo makes while it
+// builds a client. Every other request fails without leaving the machine.
+func offlineHTTP() *http.Client {
+	return &http.Client{Transport: offlineGateway{}}
+}
+
+type offlineGateway struct{}
+
+func (offlineGateway) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/gateway") {
+		return nil, fmt.Errorf("offline: %s %s", r.Method, r.URL.Path)
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"url":"wss://gateway.discord.gg"}`)), Request: r,
+	}, nil
+}
+
 func recordRSS(result map[string]any) error {
 	if result == nil {
 		return nil
@@ -195,7 +217,7 @@ func verify(d *data, work workload, hasGuilds bool) error {
 	for _, entry := range rankScores(rankInput(), 100001) {
 		ranked = append(ranked, [3]int64{int64(entry.User), entry.Points, int64(entry.rank)})
 	}
-	names := func(commands []*dg.ApplicationCommand) []string {
+	names := func(commands []slashCommand) []string {
 		result := make([]string, 0, len(commands))
 		for _, command := range commands {
 			result = append(result, command.Name)

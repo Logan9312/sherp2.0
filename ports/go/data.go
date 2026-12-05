@@ -13,7 +13,7 @@ import (
 	"unicode"
 
 	"github.com/Logan9312/sherp2.0/ports/shared"
-	dg "github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -68,7 +68,27 @@ type course struct {
 
 type photo struct{ Title, Description, Image, File string }
 type slogan struct{ Message, Image string }
-type registration struct{ Guild, Global []*dg.ApplicationCommand }
+type registration struct{ Guild, Global []slashCommand }
+
+// slashCommand decodes a shared manifest entry into Disgo's command builder.
+type slashCommand struct{ discord.SlashCommandCreate }
+
+func (c *slashCommand) UnmarshalJSON(input []byte) error {
+	type plain discord.SlashCommandCreate
+	var raw struct {
+		plain
+		Options []discord.UnmarshalApplicationCommandOption `json:"options"`
+	}
+	if err := json.Unmarshal(input, &raw); err != nil {
+		return err
+	}
+	c.SlashCommandCreate = discord.SlashCommandCreate(raw.plain)
+	c.Options = nil
+	for _, option := range raw.Options {
+		c.Options = append(c.Options, option.ApplicationCommandOption)
+	}
+	return nil
+}
 
 type data struct {
 	commands     map[string]string
@@ -155,9 +175,9 @@ func loadData() (*data, error) {
 	}
 	slices.Sort(cmds)
 	for _, name := range cmds {
-		d.registration.Guild = append(d.registration.Guild, &dg.ApplicationCommand{
-			Name: name, Description: "Run the " + name + " command.", Type: dg.ChatApplicationCommand,
-		})
+		d.registration.Guild = append(d.registration.Guild, slashCommand{discord.SlashCommandCreate{
+			Name: name, Description: "Run the " + name + " command.",
+		}})
 	}
 	d.problems["any"] = slices.Concat(d.problems["easy"], d.problems["medium"], d.problems["hard"])
 	return d, nil

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,7 +9,8 @@ import (
 	"strings"
 	"time"
 
-	dg "github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 type rankedScore struct {
@@ -70,11 +70,12 @@ func isLeaderboard(name string) bool {
 
 func (b *bot) leaderboard(r *request, command string) error {
 	guild := r.guild()
-	if guild == "" {
-		return r.send("Leaderboards only work in a server.", nil, nil, r.interaction != nil)
+	private := r.event != nil
+	if guild == 0 {
+		return r.send(discord.MessageCreate{Content: "Leaderboards only work in a server."}, private)
 	}
 	if b.store == nil {
-		return r.send("The leaderboard is unavailable.", nil, nil, r.interaction != nil)
+		return r.send(discord.MessageCreate{Content: "The leaderboard is unavailable."}, private)
 	}
 	brd := b.cfg.boards()[0]
 	if strings.HasPrefix(command, "wos") {
@@ -82,9 +83,9 @@ func (b *bot) leaderboard(r *request, command string) error {
 	}
 	var me uint64
 	if strings.HasSuffix(command, "position") {
-		me = parseID(r.user().ID)
+		me = uint64(r.user().ID)
 	}
-	scores, err := b.store.scores(brd.key, parseID(guild))
+	scores, err := b.store.scores(brd.key, uint64(guild))
 	if err != nil {
 		return err
 	}
@@ -100,10 +101,9 @@ func (b *bot) leaderboard(r *request, command string) error {
 	}
 	lines := make([]string, 0, len(window))
 	for _, entry := range window {
-		id := formatID(entry.User)
-		name := "<@" + id + ">"
-		if member, err := b.session.State.Member(guild, id); err == nil && member.User != nil {
-			name = markdown.Replace(member.DisplayName())
+		name := "<@" + formatID(entry.User) + ">"
+		if member, ok := b.client.Caches.Member(guild, snowflake.ID(entry.User)); ok {
+			name = markdown.Replace(member.EffectiveName())
 		}
 		if me == entry.User {
 			lines = append(lines, fmt.Sprintf("**%d. %s — %s** ← you", entry.rank, name, points(entry.Points)))
@@ -115,28 +115,27 @@ func (b *bot) leaderboard(r *request, command string) error {
 	if len(lines) != 0 {
 		body = strings.Join(lines, "\n")
 	}
-	embed := &dg.MessageEmbed{
+	embed := discord.Embed{
 		Title: title, Color: brd.color, Description: header + "\n\n" + body,
-		Footer: &dg.MessageEmbedFooter{Text: "Reacting costs 1 · reactors get +2 if the message makes the " + brd.label + " · its author gets 1 per reaction"},
+		Footer: &discord.EmbedFooter{Text: "Reacting costs 1 · reactors get +2 if the message makes the " + brd.label + " · its author gets 1 per reaction"},
 	}
-	if me == 0 || r.interaction != nil {
-		return r.send("", []*dg.MessageEmbed{embed}, nil, me != 0)
+	if me == 0 || r.event != nil {
+		return r.send(discord.MessageCreate{Embeds: []discord.Embed{embed}}, me != 0)
 	}
-	dm, err := b.session.UserChannelCreate(formatID(me))
-	if err == nil {
-		_, err = b.session.ChannelMessageSendEmbed(dm.ID, embed)
-	}
-	var rest *dg.RESTError
-	if !errors.As(err, &rest) || rest.Response.StatusCode != http.StatusForbidden {
+	err = b.sendDM(snowflake.ID(me), embed)
+	if restStatus(err) != http.StatusForbidden {
 		return err
 	}
-	response, err := b.session.ChannelMessageSendComplex(r.channel(), &dg.MessageSend{
-		Content:   "I couldn't DM you. Use `/" + command + "` to see your position privately.",
-		Reference: r.message.Reference(), AllowedMentions: &dg.MessageAllowedMentions{},
+	rest := b.client.Rest
+	m := r.message
+	response, err := rest.CreateMessage(m.ChannelID, discord.MessageCreate{
+		Content:          "I couldn't DM you. Use `/" + command + "` to see your position privately.",
+		MessageReference: &discord.MessageReference{MessageID: &m.ID, ChannelID: &m.ChannelID},
+		AllowedMentions:  &discord.AllowedMentions{},
 	})
 	if err == nil {
 		time.AfterFunc(15*time.Second, func() {
-			report(b.session.ChannelMessageDelete(r.channel(), response.ID))
+			report(rest.DeleteMessage(m.ChannelID, response.ID))
 		})
 	}
 	return err

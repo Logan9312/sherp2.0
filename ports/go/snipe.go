@@ -9,7 +9,9 @@ import (
 	"sync"
 	"time"
 
-	dg "github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/cache"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 type savedAttachment struct {
@@ -18,22 +20,17 @@ type savedAttachment struct {
 }
 
 type deletedMessage struct {
-	message *dg.Message
+	message discord.Message
 	files   []savedAttachment
 	expires time.Time
 }
 
-func (b *bot) captureDeleted(m *dg.Message) {
-	if m.Author == nil {
-		return
-	}
+func (b *bot) captureDeleted(m discord.Message) {
 	record := deletedMessage{message: m}
 	files := make([]savedAttachment, len(m.Attachments))
 	var downloads sync.WaitGroup
 	for i, file := range m.Attachments {
-		downloads.Add(1)
-		go func() {
-			defer downloads.Done()
+		downloads.Go(func() {
 			data, err := b.download(file.ProxyURL)
 			if err != nil {
 				data, err = b.download(file.URL)
@@ -43,7 +40,7 @@ func (b *bot) captureDeleted(m *dg.Message) {
 				return
 			}
 			files[i] = savedAttachment{file.Filename, data}
-		}()
+		})
 	}
 	downloads.Wait()
 	record.files = slices.DeleteFunc(files, func(file savedAttachment) bool { return file.name == "" })
@@ -60,7 +57,7 @@ func (b *bot) captureDeleted(m *dg.Message) {
 }
 
 func (b *bot) download(url string) ([]byte, error) {
-	resp, err := b.client.Get(url)
+	resp, err := b.http.Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +68,7 @@ func (b *bot) download(url string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-func (b *bot) removeDeleted(channel, id string) {
+func (b *bot) removeDeleted(channel, id snowflake.ID) {
 	remaining := slices.DeleteFunc(b.deleted[channel], func(record deletedMessage) bool {
 		return record.message.ID == id
 	})
@@ -82,24 +79,18 @@ func (b *bot) removeDeleted(channel, id string) {
 	}
 }
 
-func messageAuthor(m *dg.Message) (string, string) {
-	name, avatar := m.Author.DisplayName(), m.Author.AvatarURL("")
-	if m.Member != nil {
-		if m.Member.Nick != "" {
-			name = m.Member.Nick
-		}
-		member := *m.Member
-		member.User, member.GuildID = m.Author, m.GuildID
-		avatar = member.AvatarURL("")
+func messageAuthor(m discord.Message) (string, string) {
+	if m.Member == nil {
+		return m.Author.EffectiveName(), m.Author.EffectiveAvatarURL()
 	}
-	return name, avatar
+	member := *m.Member
+	member.User, member.GuildID = m.Author, idOrZero(m.GuildID)
+	return member.EffectiveName(), member.EffectiveAvatarURL()
 }
 
 func (b *bot) snipe(r *request) error {
-	if r.interaction != nil {
-		if err := r.deferReply(); err != nil {
-			return err
-		}
+	if err := r.deferReply(); err != nil {
+		return err
 	}
 	b.snipeMu.Lock()
 	defer b.snipeMu.Unlock()
@@ -114,17 +105,16 @@ func (b *bot) snipe(r *request) error {
 		}
 		m := record.message
 		name, avatar := messageAuthor(m)
-		embeds := []*dg.MessageEmbed{{Description: m.Content, Color: 0x00ff00, Author: &dg.MessageEmbedAuthor{
+		message := discord.MessageCreate{Embeds: []discord.Embed{{Description: m.Content, Color: 0x00ff00, Author: &discord.EmbedAuthor{
 			Name: name + "(" + m.Author.Username + ")", IconURL: avatar,
-		}}}
-		var files []*dg.File
+		}}}}
 		for _, file := range record.files {
-			files = append(files, &dg.File{Name: file.name, Reader: bytes.NewReader(file.content)})
-			if len(embeds) < 10 {
-				embeds = append(embeds, &dg.MessageEmbed{Image: &dg.MessageEmbedImage{URL: "attachment://" + file.name}})
+			message.Files = append(message.Files, &discord.File{Name: file.name, Reader: bytes.NewReader(file.content)})
+			if len(message.Embeds) < 10 {
+				message.Embeds = append(message.Embeds, discord.Embed{Image: &discord.EmbedResource{URL: "attachment://" + file.name}})
 			}
 		}
-		if err := r.send("", embeds, files, false); err != nil {
+		if err := r.send(message, false); err != nil {
 			return err
 		}
 		sent = true
@@ -138,17 +128,36 @@ func (b *bot) snipe(r *request) error {
 	return nil
 }
 
-// discordgo limits its cache per channel. Keep a second limit across channels.
-func (b *bot) remember(m *dg.Message) {
-	b.forgetRecent(m.ID)
-	b.recent = append(b.recent, [2]string{m.ChannelID, m.ID})
-	if len(b.recent) > 1000 {
-		oldest := b.recent[0]
-		_ = b.session.State.MessageRemove(&dg.Message{ChannelID: oldest[0], ID: oldest[1]})
-		b.recent = b.recent[1:]
-	}
+// recentMessages caps Disgo's message cache at the newest 1000 messages,
+// matching discord.py's default max_messages.
+type recentMessages struct {
+	mu     sync.Mutex
+	caches cache.Caches
+	order  []messageKey
 }
 
-func (b *bot) forgetRecent(id string) {
-	b.recent = slices.DeleteFunc(b.recent, func(item [2]string) bool { return item[1] == id })
+type messageKey struct{ channel, message snowflake.ID }
+
+const maxCachedMessages = 1000
+
+// admit is the message cache policy. Disgo calls it before storing a message.
+func (c *recentMessages) admit(m discord.Message) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, cached := c.caches.Message(m.ChannelID, m.ID); cached {
+		return true
+	}
+	c.order = append(c.order, messageKey{m.ChannelID, m.ID})
+	if len(c.order) > maxCachedMessages {
+		oldest := c.order[0]
+		c.order = slices.Delete(c.order, 0, 1)
+		c.caches.RemoveMessage(oldest.channel, oldest.message)
+	}
+	return true
+}
+
+func (c *recentMessages) forget(id snowflake.ID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.order = slices.DeleteFunc(c.order, func(key messageKey) bool { return key.message == id })
 }

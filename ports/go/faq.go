@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	dg "github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -150,25 +150,30 @@ func cellText(value any) string {
 }
 
 func (b *bot) faqAdmin(r *request) bool {
-	member := r.interaction.Member
+	member := r.event.Member()
 	if member == nil || b.cfg.FAQ.AdminRole == "" {
 		return false
 	}
-	guild, err := b.session.State.Guild(r.guild())
-	if err != nil {
-		return false
-	}
-	b.session.State.RLock()
-	defer b.session.State.RUnlock()
-	for _, role := range guild.Roles {
-		if role.Name == b.cfg.FAQ.AdminRole {
-			return slices.Contains(member.Roles, role.ID)
+	// discord.py returns the lowest matching role in the guild's role order.
+	var admin *discord.Role
+	for role := range b.client.Caches.Roles(r.guild()) {
+		if role.Name == b.cfg.FAQ.AdminRole && (admin == nil || roleBefore(role, *admin)) {
+			admin = &role
 		}
 	}
-	return false
+	return admin != nil && slices.Contains(member.RoleIDs, admin.ID)
 }
 
-func (b *bot) faqCommand(r *request, action string, options []*dg.ApplicationCommandInteractionDataOption) error {
+// roleBefore orders roles by position, then by ID, as discord.py does.
+func roleBefore(a, b discord.Role) bool {
+	if a.Position != b.Position {
+		return a.Position < b.Position
+	}
+	return a.ID < b.ID
+}
+
+func (b *bot) faqCommand(r *request) error {
+	action, options := r.action(), r.options()
 	write := action != "list" && action != "search"
 	if write && !b.faqAdmin(r) {
 		return r.text("You do not have permission to modify the faq sheet!")
@@ -193,11 +198,11 @@ func (b *bot) faqCommand(r *request, action string, options []*dg.ApplicationCom
 		report(err)
 		return r.text(faqError)
 	}
-	prefix := textOption(options, "prefix")
-	embed := &dg.MessageEmbed{Title: "Frequently Asked Questions", Color: 0x00ff00}
+	prefix := options.String("prefix")
+	embed := discord.Embed{Title: "Frequently Asked Questions", Color: 0x00ff00}
 	for _, record := range records {
 		if action == "list" || prefix == record.Prefix {
-			embed.Fields = append(embed.Fields, &dg.MessageEmbedField{
+			embed.Fields = append(embed.Fields, discord.EmbedField{
 				Name: fmt.Sprintf("**%s** (prefix: %s)", record.Question, record.Prefix), Value: record.Answer,
 			})
 		}
@@ -208,14 +213,14 @@ func (b *bot) faqCommand(r *request, action string, options []*dg.ApplicationCom
 	return r.embed(embed)
 }
 
-func (s *sheet) write(action string, options []*dg.ApplicationCommandInteractionDataOption) (string, error) {
+func (s *sheet) write(action string, options discord.SlashCommandInteractionData) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	records, err := s.records()
 	if err != nil {
 		return "", err
 	}
-	prefix := textOption(options, "prefix")
+	prefix := options.String("prefix")
 	var row int
 	for _, record := range records {
 		if record.Prefix == prefix {
@@ -228,11 +233,11 @@ func (s *sheet) write(action string, options []*dg.ApplicationCommandInteraction
 		if row != 0 {
 			return "Prefix already exists!", nil
 		}
-		category, ok := getOption(options, "category").(string)
+		category, ok := options.OptString("category")
 		if !ok {
 			category = "General"
 		}
-		body := map[string]any{"values": [][]any{{textOption(options, "question"), textOption(options, "answer"), 1, category, prefix}}}
+		body := map[string]any{"values": [][]any{{options.String("question"), options.String("answer"), 1, category, prefix}}}
 		path := "/values/" + url.PathEscape(s.title) + ":append?valueInputOption=RAW"
 		return "Added new question to faq sheet!", s.request(http.MethodPost, path, body, nil)
 	case "delete":
@@ -248,7 +253,7 @@ func (s *sheet) write(action string, options []*dg.ApplicationCommandInteraction
 		}
 		var updates []map[string]any
 		for _, field := range []struct{ name, column string }{{"question", "A"}, {"answer", "B"}, {"category", "D"}} {
-			if value, ok := getOption(options, field.name).(string); ok {
+			if value, ok := options.OptString(field.name); ok {
 				updates = append(updates, map[string]any{
 					"range": fmt.Sprintf("%s!%s%d", s.title, field.column, row), "values": [][]string{{value}},
 				})

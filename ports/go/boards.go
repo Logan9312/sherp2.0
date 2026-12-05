@@ -1,19 +1,23 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
-	dg "github.com/bwmarrin/discordgo"
+	disgobot "github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 type board struct {
 	key, label, title       string
-	channel, emoji          string
+	channel                 snowflake.ID
+	emoji                   string
 	threshold, other, color int
 	excluded                []string
 }
@@ -21,10 +25,10 @@ type board struct {
 func (c config) boards() [2]board {
 	star, shame := c.Starboard, c.WallOfShame
 	return [2]board{
-		{key: "onphone", label: "starboard", title: "OnPhone Leaderboard", channel: formatID(star.Channel),
+		{key: "onphone", label: "starboard", title: "OnPhone Leaderboard", channel: snowflake.ID(star.Channel),
 			emoji: firstNonempty(star.OnPhoneEmoji, star.Emoji), threshold: star.OnPhoneThreshold, other: star.OtherThreshold,
 			color: 0x1f8b4c, excluded: star.Excluded},
-		{key: "ban", label: "wall of shame", title: "Wall of Shame Leaderboard", channel: formatID(shame.Channel),
+		{key: "ban", label: "wall of shame", title: "Wall of Shame Leaderboard", channel: snowflake.ID(shame.Channel),
 			emoji: firstNonempty(shame.BanEmoji, shame.Emoji), threshold: shame.BanThreshold, color: 0x992d22},
 	}
 }
@@ -49,55 +53,60 @@ const (
 )
 
 type boardEvent struct {
-	kind     boardAction
-	reaction dg.MessageReaction
-	botUser  bool
+	kind                    boardAction
+	guild, channel, message snowflake.ID
+	user                    snowflake.ID
+	emoji                   discord.Emoji
+	botUser                 bool
 }
 
-// SyncEvents keeps the gateway handlers in arrival order. They queue board
-// events for the worker in that same order.
-func (b *bot) reactionAdd(_ *dg.Session, event *dg.MessageReactionAdd) {
-	if event.Member != nil && event.Member.User != nil {
-		b.enqueueBoardEvent(boardEvent{kind: addReaction, reaction: *event.MessageReaction, botUser: event.Member.User.Bot})
-	}
+func reactionEvent(kind boardAction, guild *snowflake.ID, channel, message snowflake.ID, emoji discord.PartialEmoji) boardEvent {
+	return boardEvent{kind: kind, guild: idOrZero(guild), channel: channel, message: message, emoji: fromPartial(emoji)}
 }
 
-func (b *bot) reactionRemove(_ *dg.Session, event *dg.MessageReactionRemove) {
-	b.enqueueBoardEvent(boardEvent{kind: removeReaction, reaction: *event.MessageReaction})
-}
-
-func (b *bot) reactionRemoveAll(_ *dg.Session, event *dg.MessageReactionRemoveAll) {
-	b.enqueueBoardEvent(boardEvent{kind: clearReactions, reaction: *event.MessageReaction})
-}
-
-// discordgo v0.29 has no typed MESSAGE_REACTION_REMOVE_EMOJI event, so decode
-// it from the raw *dg.Event that discordgo dispatches for every gateway event.
-func (b *bot) reactionRemoveEmoji(_ *dg.Session, event *dg.Event) {
-	if event.Type != "MESSAGE_REACTION_REMOVE_EMOJI" {
+// Disgo dispatches listeners on the gateway goroutine in arrival order, and
+// these handlers queue board events for the worker in that same order.
+func (b *bot) reactionAdd(event *events.MessageReactionAdd) {
+	if event.Member == nil {
 		return
 	}
-	var reaction dg.MessageReaction
-	if err := json.Unmarshal(event.RawData, &reaction); err != nil {
-		report(err)
-		return
-	}
-	b.enqueueBoardEvent(boardEvent{kind: clearEmoji, reaction: reaction})
+	e := reactionEvent(addReaction, event.GuildID, event.ChannelID, event.MessageID, event.Emoji)
+	e.user, e.botUser = event.UserID, event.Member.User.Bot
+	b.enqueueBoardEvent(e)
 }
 
-func (b *bot) messageDelete(_ *dg.Session, event *dg.MessageDelete) {
-	b.forgetRecent(event.ID)
-	if event.BeforeDelete != nil {
-		go b.captureDeleted(event.BeforeDelete)
-	}
-	b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: event.ID}})
+func (b *bot) reactionRemove(event *events.MessageReactionRemove) {
+	e := reactionEvent(removeReaction, event.GuildID, event.ChannelID, event.MessageID, event.Emoji)
+	e.user = event.UserID
+	b.enqueueBoardEvent(e)
 }
 
-func (b *bot) messageDeleteBulk(_ *dg.Session, event *dg.MessageDeleteBulk) {
-	for _, id := range event.Messages {
-		b.forgetRecent(id)
+func (b *bot) reactionRemoveAll(event *events.MessageReactionRemoveAll) {
+	b.enqueueBoardEvent(reactionEvent(clearReactions, event.GuildID, event.ChannelID, event.MessageID, discord.PartialEmoji{}))
+}
+
+func (b *bot) reactionRemoveEmoji(event *events.MessageReactionRemoveEmoji) {
+	b.enqueueBoardEvent(reactionEvent(clearEmoji, event.GuildID, event.ChannelID, event.MessageID, event.Emoji))
+}
+
+func (b *bot) messageDelete(event *events.MessageDelete) {
+	b.recent.forget(event.MessageID)
+	if event.Message.ID != 0 {
+		go b.captureDeleted(event.Message)
 	}
-	for _, id := range event.Messages {
-		b.enqueueBoardEvent(boardEvent{kind: deleteMessage, reaction: dg.MessageReaction{MessageID: id}})
+	b.enqueueBoardEvent(boardEvent{kind: deleteMessage, message: event.MessageID})
+}
+
+// messageDeleteBulk replaces Disgo's bulk handler, which reports each message
+// as a single delete. Python's snipe ignores bulk deletes, so this one only
+// evicts the cache and updates the boards.
+func (b *bot) messageDeleteBulk(client *disgobot.Client, _ int, _ int, event gateway.EventMessageDeleteBulk) {
+	for _, id := range event.IDs {
+		client.Caches.RemoveMessage(event.ChannelID, id)
+		b.recent.forget(id)
+	}
+	for _, id := range event.IDs {
+		b.enqueueBoardEvent(boardEvent{kind: deleteMessage, message: id})
 	}
 }
 
@@ -109,13 +118,38 @@ func (b *bot) enqueueBoardEvent(event boardEvent) {
 	}
 }
 
+func fromPartial(p discord.PartialEmoji) discord.Emoji {
+	emoji := discord.Emoji{ID: idOrZero(p.ID), Animated: p.Animated}
+	if p.Name != nil {
+		emoji.Name = *p.Name
+	}
+	return emoji
+}
+
+// emojiText formats an emoji the way it appears in message content.
+func emojiText(e discord.Emoji) string {
+	if e.ID == 0 {
+		return e.Name
+	}
+	return e.Mention()
+}
+
+// emojiAPIName formats an emoji for the reaction endpoints. Disgo puts it in
+// the URL path as is, so escape unicode emoji such as #️⃣.
+func emojiAPIName(e discord.Emoji) string {
+	if e.ID == 0 {
+		return url.PathEscape(e.Name)
+	}
+	return e.Reaction()
+}
+
 type postKey struct {
 	board   string
 	message uint64
 }
 
-func (b *bot) threshold(board board, e *dg.Emoji) (int, bool) {
-	emoji := e.MessageFormat()
+func (b *bot) threshold(board board, e discord.Emoji) (int, bool) {
+	emoji := emojiText(e)
 	if slices.Contains(board.excluded, emoji) {
 		return 0, false
 	}
@@ -125,38 +159,30 @@ func (b *bot) threshold(board board, e *dg.Emoji) (int, bool) {
 	if board.key != "onphone" {
 		return 0, false
 	}
-	if e.ID == "" || b.emojiUsable(e.ID) {
+	if e.ID == 0 || b.emojiUsable(e.ID) {
 		return board.other, true
 	}
 	return 0, false
 }
 
 // emojiUsable mirrors discord.py's Emoji.is_usable for a custom emoji in any cached guild.
-func (b *bot) emojiUsable(id string) bool {
-	state := b.session.State
-	state.RLock()
-	defer state.RUnlock()
-	for _, guild := range state.Guilds {
-		for _, emoji := range guild.Emojis {
-			if emoji.ID != id || !emoji.Available {
-				continue
-			}
-			if len(emoji.Roles) == 0 {
-				return true
-			}
-			if state.User == nil {
-				return false
-			}
-			// DiscordGo's State.Member returns a pointer that it can mutate
-			// after releasing its lock, so read the roles under this lock.
-			for _, member := range guild.Members {
-				if member.User != nil && member.User.ID == state.User.ID {
-					return slices.ContainsFunc(member.Roles, func(role string) bool {
-						return slices.Contains(emoji.Roles, role)
-					})
-				}
-			}
+func (b *bot) emojiUsable(id snowflake.ID) bool {
+	caches := b.client.Caches
+	for guild := range caches.Guilds() {
+		emoji, ok := caches.Emoji(guild.ID, id)
+		if !ok {
+			continue
 		}
+		if !emoji.Available {
+			return false
+		}
+		if len(emoji.Roles) == 0 {
+			return true
+		}
+		self, ok := caches.SelfMember(guild.ID)
+		return ok && slices.ContainsFunc(self.RoleIDs, func(role snowflake.ID) bool {
+			return slices.Contains(emoji.Roles, role)
+		})
 	}
 	return false
 }
@@ -185,9 +211,8 @@ func (b *bot) dropPost(brd board, message uint64, post *boardPost) error {
 	if post == nil {
 		return nil
 	}
-	err := b.session.ChannelMessageDelete(formatID(post.Channel), formatID(post.ID))
-	var rest *dg.RESTError
-	if err != nil && !(errors.As(err, &rest) && rest.Response.StatusCode == http.StatusNotFound) {
+	err := b.client.Rest.DeleteMessage(snowflake.ID(post.Channel), snowflake.ID(post.ID))
+	if err != nil && restStatus(err) != http.StatusNotFound {
 		return err
 	}
 	delete(b.boardFallback, postKey{brd.key, message})
@@ -198,12 +223,11 @@ func (b *bot) dropPost(brd board, message uint64, post *boardPost) error {
 }
 
 func (b *bot) applyBoardEvent(brd board, event boardEvent) error {
-	r := event.reaction
-	msg := parseID(r.MessageID)
+	msg := uint64(event.message)
 	if msg == 0 {
 		return nil
 	}
-	primary := r.Emoji.MessageFormat() == brd.emoji
+	primary := emojiText(event.emoji) == brd.emoji
 	switch event.kind {
 	case deleteMessage:
 		if b.store != nil {
@@ -217,7 +241,7 @@ func (b *bot) applyBoardEvent(brd board, event boardEvent) error {
 		return b.dropPost(brd, msg, b.post(brd, msg))
 	case removeReaction:
 		if b.store != nil && primary {
-			user := parseID(r.UserID)
+			user := uint64(event.user)
 			report(b.store.removeReactions(brd.key, msg, &user))
 		}
 	case clearEmoji:
@@ -225,10 +249,10 @@ func (b *bot) applyBoardEvent(brd board, event boardEvent) error {
 			report(b.store.removeReactions(brd.key, msg, nil))
 		}
 	}
-	if r.GuildID == "" || r.ChannelID == brd.channel {
+	if event.guild == 0 || event.channel == brd.channel {
 		return nil
 	}
-	threshold, qualifies := b.threshold(brd, &r.Emoji)
+	threshold, qualifies := b.threshold(brd, event.emoji)
 	if !qualifies && (event.kind != addReaction || !primary) {
 		return nil
 	}
@@ -237,37 +261,28 @@ func (b *bot) applyBoardEvent(brd board, event boardEvent) error {
 		return nil
 	}
 	if event.kind == addReaction {
-		channel, err := b.lookupChannel(r.ChannelID)
-		if err != nil {
+		nsfw, err := b.nsfw(event.channel)
+		if err != nil || nsfw {
 			return err
 		}
-		if channel.IsThread() {
-			channel, err = b.lookupChannel(channel.ParentID)
-			if err != nil {
-				return err
-			}
-		}
-		if channel.NSFW {
-			return nil
-		}
 	}
-	source, err := b.session.ChannelMessage(r.ChannelID, r.MessageID)
+	source, err := b.client.Rest.GetMessage(event.channel, event.message)
 	if err != nil {
 		return err
 	}
-	source.GuildID = r.GuildID
+	source.GuildID = &event.guild
 	var author *uint64
 	if !source.Author.Bot {
-		id := parseID(source.Author.ID)
+		id := uint64(source.Author.ID)
 		author = &id
 	}
 	if event.kind == addReaction {
-		reaction := findReaction(source, &r.Emoji)
+		reaction := findReaction(source, event.emoji)
 		if reaction == nil {
 			return nil
 		}
-		if b.store != nil && primary && !event.botUser && source.Author.ID != r.UserID {
-			report(b.store.addReaction(brd.key, parseID(r.GuildID), msg, author, parseID(r.UserID)))
+		if b.store != nil && primary && !event.botUser && source.Author.ID != event.user {
+			report(b.store.addReaction(brd.key, uint64(event.guild), msg, author, uint64(event.user)))
 		}
 		if !qualifies || reaction.Count < threshold {
 			return nil
@@ -278,42 +293,64 @@ func (b *bot) applyBoardEvent(brd board, event boardEvent) error {
 		return b.dropPost(brd, msg, post)
 	}
 	if post != nil {
-		_, err = b.session.ChannelMessageEdit(formatID(post.Channel), formatID(post.ID), title)
+		_, err = b.client.Rest.UpdateMessage(snowflake.ID(post.Channel), snowflake.ID(post.ID), discord.MessageUpdate{Content: &title})
 		return err
 	}
-	return b.createPost(brd, source, &r.Emoji, title, author)
+	return b.createPost(brd, source, event.emoji, title, author)
 }
 
-func (b *bot) lookupChannel(id string) (*dg.Channel, error) {
-	if channel, err := b.session.State.Channel(id); err == nil {
+func (b *bot) channel(id snowflake.ID) (discord.Channel, error) {
+	if channel, ok := b.client.Caches.Channel(id); ok {
 		return channel, nil
 	}
-	return b.session.Channel(id)
+	return b.client.Rest.GetChannel(id)
 }
 
-func findReaction(m *dg.Message, emoji *dg.Emoji) *dg.MessageReactions {
-	for _, r := range m.Reactions {
-		if r.Emoji.MessageFormat() == emoji.MessageFormat() {
-			return r
+// nsfw reports whether a channel, or a thread's parent, is age-restricted.
+func (b *bot) nsfw(id snowflake.ID) (bool, error) {
+	channel, err := b.channel(id)
+	if err != nil {
+		return false, err
+	}
+	if thread, ok := channel.(discord.GuildThread); ok {
+		if channel, err = b.channel(*thread.ParentID()); err != nil {
+			return false, err
+		}
+	}
+	switch c := channel.(type) {
+	case interface{ NSFW() bool }:
+		return c.NSFW(), nil
+	case discord.GuildForumChannel:
+		return c.NSFW, nil
+	case discord.GuildMediaChannel:
+		return c.NSFW, nil
+	}
+	return false, nil
+}
+
+func findReaction(m *discord.Message, emoji discord.Emoji) *discord.MessageReaction {
+	for i, r := range m.Reactions {
+		if emojiText(r.Emoji) == emojiText(emoji) {
+			return &m.Reactions[i]
 		}
 	}
 	return nil
 }
 
-func (b *bot) boardTitle(brd board, m *dg.Message) string {
+func (b *bot) boardTitle(brd board, m *discord.Message) string {
 	var counts []string
 	for _, reaction := range m.Reactions {
 		if threshold, ok := b.threshold(brd, reaction.Emoji); ok && reaction.Count >= threshold {
-			counts = append(counts, fmt.Sprintf("%s x **%d**", reaction.Emoji.MessageFormat(), reaction.Count))
+			counts = append(counts, fmt.Sprintf("%s x **%d**", emojiText(reaction.Emoji), reaction.Count))
 		}
 	}
 	if len(counts) == 0 {
 		return ""
 	}
-	return strings.Join(counts, " ") + " |<#" + m.ChannelID + ">"
+	return strings.Join(counts, " ") + " |<#" + m.ChannelID.String() + ">"
 }
 
-func imageURL(m *dg.Message) string {
+func imageURL(m *discord.Message) string {
 	for _, attachment := range m.Attachments {
 		path, _, _ := strings.Cut(attachment.URL, "?")
 		for _, ext := range []string{".png", ".jpeg", ".jpg", ".gif", ".webp"} {
@@ -325,37 +362,41 @@ func imageURL(m *dg.Message) string {
 	return ""
 }
 
-func (b *bot) createPost(brd board, source *dg.Message, emoji *dg.Emoji, title string, author *uint64) error {
-	name, avatar := messageAuthor(source)
-	main := &dg.MessageEmbed{Description: source.Content, Color: brd.color, Author: &dg.MessageEmbedAuthor{Name: name, IconURL: avatar}}
+func (b *bot) createPost(brd board, source *discord.Message, emoji discord.Emoji, title string, author *uint64) error {
+	rest := b.client.Rest
+	name, avatar := messageAuthor(*source)
+	embeds := []discord.Embed{{Description: source.Content, Color: brd.color, Author: &discord.EmbedAuthor{Name: name, IconURL: avatar}}}
 	if url := imageURL(source); url != "" {
-		main.Image = &dg.MessageEmbedImage{URL: url}
+		embeds[0].Image = &discord.EmbedResource{URL: url}
 	}
-	embeds := []*dg.MessageEmbed{main}
-	buttons := []dg.MessageComponent{dg.Button{Label: "Jump", Style: dg.LinkButton,
-		URL: jump(source.GuildID, source.ChannelID, source.ID)}}
-	if source.Type == dg.MessageTypeReply && source.MessageReference != nil {
-		ref := source.MessageReference
-		channel := firstNonempty(ref.ChannelID, source.ChannelID)
-		buttons = append(buttons, dg.Button{Label: "Context", Style: dg.LinkButton,
-			URL: jump(firstNonempty(ref.GuildID, source.GuildID), channel, ref.MessageID)})
+	guild := idOrZero(source.GuildID)
+	buttons := []discord.InteractiveComponent{discord.NewLinkButton("Jump", jump(guild, source.ChannelID, source.ID))}
+	if ref := source.MessageReference; source.Type == discord.MessageTypeReply && ref != nil {
+		channel, refGuild := source.ChannelID, guild
+		if ref.ChannelID != nil {
+			channel = *ref.ChannelID
+		}
+		if ref.GuildID != nil {
+			refGuild = *ref.GuildID
+		}
+		buttons = append(buttons, discord.NewLinkButton("Context", jump(refGuild, channel, idOrZero(ref.MessageID))))
 		reply := source.ReferencedMessage
-		if reply == nil && ref.MessageID != "" {
+		if reply == nil && ref.MessageID != nil {
 			var err error
-			reply, err = b.session.ChannelMessage(channel, ref.MessageID)
+			reply, err = rest.GetMessage(channel, *ref.MessageID)
 			report(err)
 		}
 		if reply != nil {
 			if url := imageURL(reply); url != "" {
-				embeds = append(embeds, &dg.MessageEmbed{Title: "Reply to this message:", Description: reply.Content,
-					Color: brd.color, Image: &dg.MessageEmbedImage{URL: url}})
+				embeds = append(embeds, discord.Embed{Title: "Reply to this message:", Description: reply.Content,
+					Color: brd.color, Image: &discord.EmbedResource{URL: url}})
 			} else if reply.Content != "" {
-				main.Fields = []*dg.MessageEmbedField{{Name: "Reply to the message:", Value: reply.Content}}
+				embeds[0].Fields = []discord.EmbedField{{Name: "Reply to the message:", Value: reply.Content}}
 			}
 		}
 	}
-	payload := &dg.MessageSend{Content: title, Embeds: embeds, Components: []dg.MessageComponent{dg.ActionsRow{Components: buttons}}}
-	result, err := b.session.ChannelMessageSendComplex(brd.channel, payload)
+	payload := discord.MessageCreate{Content: title, Embeds: embeds, Components: []discord.LayoutComponent{discord.NewActionRow(buttons...)}}
+	result, err := rest.CreateMessage(brd.channel, payload)
 	channel := brd.channel
 	if err != nil {
 		report(err)
@@ -364,22 +405,22 @@ func (b *bot) createPost(brd board, source *dg.Message, emoji *dg.Emoji, title s
 		if brd.key == "ban" {
 			label = "wall-of-shame"
 		}
-		payload.Embeds = append(embeds, &dg.MessageEmbed{
+		payload.Embeds = append(embeds, discord.Embed{
 			Description: fmt.Sprintf("I would love to %s your message but I don't have access to that channel. Please %s my petition", label, brd.emoji),
-			Color:       0xf1c40f, Image: &dg.MessageEmbedImage{URL: "https://media1.tenor.com/m/zdkG7NnnREoAAAAd/propaganda.gif"},
+			Color:       0xf1c40f, Image: &discord.EmbedResource{URL: "https://media1.tenor.com/m/zdkG7NnnREoAAAAd/propaganda.gif"},
 		})
-		result, err = b.session.ChannelMessageSendComplex(channel, payload)
+		result, err = rest.CreateMessage(channel, payload)
 		if err != nil {
 			return err
 		}
 	}
-	msg := parseID(source.ID)
-	post := boardPost{parseID(result.ID), parseID(channel), emoji.MessageFormat()}
+	msg := uint64(source.ID)
+	post := boardPost{uint64(result.ID), uint64(channel), emojiText(emoji)}
 	if b.store == nil {
 		b.boardFallback[postKey{brd.key, msg}] = post
-	} else if err := b.store.publish(brd.key, parseID(source.GuildID), msg, author, post); err != nil {
+	} else if err := b.store.publish(brd.key, uint64(guild), msg, author, post); err != nil {
 		report(err)
 		b.boardFallback[postKey{brd.key, msg}] = post
 	}
-	return b.session.MessageReactionAdd(channel, result.ID, emoji.APIName())
+	return rest.AddReaction(channel, result.ID, emojiAPIName(emoji))
 }
