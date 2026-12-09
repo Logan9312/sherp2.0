@@ -126,7 +126,6 @@ func (b *bot) router() *handler.Mux {
 	mux.SlashCommand("/kattis/{action}", b.slash(b.kattis))
 	mux.SlashCommand("/ship", b.slash(b.ship))
 	mux.SlashCommand("/sherpmail", b.slash(b.sendSherpmail))
-	mux.SlashCommand("/faq/{action}", b.slash(b.faqCommand))
 	return mux
 }
 

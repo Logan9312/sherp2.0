@@ -32,7 +32,6 @@ type bot struct {
 	data          *data
 	cfg           config
 	store         *store
-	faq           *sheet
 	http          *http.Client
 	commands      map[string]func(*request) error
 	syncMu        sync.Mutex
@@ -107,12 +106,6 @@ func run() error {
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	b := newBot(cfg, d, db, client)
-	if cfg.FAQ.URL != "" {
-		b.faq, err = openSheet(cfg.FAQ.URL, client)
-		if err != nil {
-			slog.Error("open FAQ sheet", "error", err)
-		}
-	}
 	if err := b.connect(token); err != nil {
 		return err
 	}
@@ -181,7 +174,7 @@ func (b *bot) sync(guild snowflake.ID) (int, error) {
 	}
 	creates := make([]discord.ApplicationCommandCreate, 0, len(commands))
 	for _, command := range commands {
-		if command.Name == "faq" && b.faq == nil || b.store == nil && isLeaderboard(command.Name) {
+		if b.store == nil && isLeaderboard(command.Name) {
 			continue
 		}
 		creates = append(creates, command.SlashCommandCreate)

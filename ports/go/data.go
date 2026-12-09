@@ -36,10 +36,6 @@ type config struct {
 	Boards struct {
 		DBPath string `toml:"db_path"`
 	}
-	FAQ struct {
-		URL       string `toml:"gsheet_url"`
-		AdminRole string `toml:"admin_role_name"`
-	}
 	Starboard   boardConfig
 	WallOfShame boardConfig `toml:"wallofshame"`
 }

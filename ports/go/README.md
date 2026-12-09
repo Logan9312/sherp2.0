@@ -8,9 +8,8 @@ Run from the repository root with Go 1.26 or later and a C compiler for SQLite.
 ```
 
 Set `BOT_TOKEN` in the environment or in `.env`. Use the existing
-`bot_config.toml`, `data/` and `attachments/`. If you use Google Sheets for
-FAQs, keep `sherp-service-account-key.json` in the repository root. Stop the
-Python bot before reusing its token or board database.
+`bot_config.toml`, `data/` and `attachments/`. The port leaves out the Google
+Sheets FAQ. Stop the Python bot before reusing its token or board database.
 
 Slash commands sync to the configured guilds at startup. Use `?sync` in a DM
 with the bot to publish its global commands. An empty guild list places all
