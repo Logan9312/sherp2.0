@@ -13,7 +13,6 @@ pub struct Config {
     pub general: General,
     pub snipe: Snipe,
     pub boards: Boards,
-    pub faq: Faq,
     pub starboard: Starboard,
     pub wallofshame: WallOfShame,
 }
@@ -55,12 +54,6 @@ impl Default for Boards {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct Faq {
-    pub gsheet_url: Option<String>,
-    pub admin_role_name: String,
-}
 #[derive(Deserialize)]
 #[serde(default)]
 pub struct Starboard {

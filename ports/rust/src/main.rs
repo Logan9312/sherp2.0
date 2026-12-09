@@ -2,7 +2,6 @@ mod bench;
 mod boards;
 mod commands;
 mod data;
-mod faq;
 mod snipe;
 mod store;
 
@@ -16,7 +15,6 @@ use std::{
 use anyhow::{Context as _, Result};
 use boards::{BoardEvent, BoardSpec, ReactionAction};
 use data::{Config, Data};
-use faq::Sheet;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serenity::{all::*, secrets::Token};
@@ -29,7 +27,6 @@ struct Bot {
     data: Data,
     boards: [BoardSpec; 2],
     store: Option<Store>,
-    faq: Option<Sheet>,
     client: reqwest::Client,
     sync_lock: AsyncMutex<()>,
     deleted: Mutex<HashMap<GenericChannelId, Vec<DeletedMessage>>>,
@@ -56,14 +53,6 @@ async fn run() -> Result<()> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?;
-    let faq = match &config.faq.gsheet_url {
-        None => None,
-        Some(url) => optional(
-            Sheet::open(url, client.clone())
-                .await
-                .context("open FAQ sheet"),
-        ),
-    };
     let app_id = env::var("DISCORD_APP_ID")
         .ok()
         .filter(|id| !id.is_empty())
@@ -74,7 +63,6 @@ async fn run() -> Result<()> {
         config,
         data,
         store,
-        faq,
         client,
         sync_lock: AsyncMutex::new(()),
         deleted: Mutex::new(HashMap::new()),

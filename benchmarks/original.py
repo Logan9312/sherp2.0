@@ -37,13 +37,17 @@ class Interaction:
         self.message = content
 
 
+async def skip_cog(*_):
+    pass
+
+
 async def startup(path: str, work: dict | None = None) -> dict:
     bot = create_bot()
     store = BoardStore(path)
     try:
-        # Register the FAQ commands without authenticating against Google.
+        # The ports leave out the Google Sheets FAQ, so skip it here too.
         with (
-            patch("cogs.faq.get_sheet", return_value=object()),
+            patch("cogs.setup_faq", new=skip_cog),
             redirect_stdout(sys.stderr),
         ):
             await setup_all_cogs(

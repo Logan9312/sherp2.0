@@ -34,11 +34,11 @@ pub fn course_registration() -> CreateCommand<'static> {
         ))
 }
 
-pub fn subcommand<'a>(name: &'a str, description: &'a str) -> CreateCommandOption<'a> {
+fn subcommand<'a>(name: &'a str, description: &'a str) -> CreateCommandOption<'a> {
     CreateCommandOption::new(CommandOptionType::SubCommand, name, description)
 }
 
-pub fn string_option<'a>(
+fn string_option<'a>(
     name: &'a str,
     description: &'a str,
     required: bool,
@@ -48,26 +48,25 @@ pub fn string_option<'a>(
 
 #[cfg(test)]
 #[test]
-fn command_builders_match_the_shared_schemas() -> Result<()> {
+fn course_builder_matches_the_shared_schema() -> Result<()> {
     use serde_json::Value;
 
     let shared: Value = serde_json::from_str(include_str!("../../shared/commands.json"))?;
-    let guild = shared["guild"].as_array().unwrap();
-    for builder in [course_registration(), crate::faq::registration()] {
-        let actual = serde_json::to_value(builder)?;
-        let expected = guild
-            .iter()
-            .find(|item| item["name"] == actual["name"])
-            .unwrap();
-        for field in ["name", "type", "description"] {
-            assert_eq!(actual[field], expected[field]);
-        }
-        let options = |command: &Value| -> Result<Value> {
-            let typed: Vec<CommandOption> = serde_json::from_value(command["options"].clone())?;
-            Ok(serde_json::to_value(typed)?)
-        };
-        assert_eq!(options(&actual)?, options(expected)?);
+    let actual = serde_json::to_value(course_registration())?;
+    let expected = shared["guild"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == actual["name"])
+        .unwrap();
+    for field in ["name", "type", "description"] {
+        assert_eq!(actual[field], expected[field]);
     }
+    let options = |command: &Value| -> Result<Value> {
+        let typed: Vec<CommandOption> = serde_json::from_value(command["options"].clone())?;
+        Ok(serde_json::to_value(typed)?)
+    };
+    assert_eq!(options(&actual)?, options(expected)?);
     Ok(())
 }
 
@@ -225,13 +224,11 @@ impl Bot {
             .flat_map(|scope| scope.iter())
             .filter(|command| {
                 let name = command["name"].as_str().unwrap_or_default();
-                (self.faq.is_some() || name != "faq")
-                    && (self.store.is_some() || !is_leaderboard(name))
+                self.store.is_some() || !is_leaderboard(name)
             })
             .map(|command| {
                 let definition = match command["name"].as_str() {
                     Some("course") => course_registration(),
-                    Some("faq") => crate::faq::registration(),
                     _ => return Ok(Cow::Borrowed(command)),
                 };
                 serde_json::to_value(definition).map(Cow::Owned)
@@ -368,7 +365,6 @@ impl Bot {
             }
             ("ship", _) => self.ship(request, command, options).await,
             ("sherpmail", _) => send_sherpmail(request, text_option(options, "msg")).await,
-            ("faq", action) => self.faq_command(request, command, action, options).await,
             _ => Ok(()),
         }
     }
