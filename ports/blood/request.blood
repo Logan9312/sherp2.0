@@ -1,0 +1,58 @@
+namespace sherp
+
+priv enum Source {
+    Message(bloodcord.MessageCreateEvent),
+    Slash(bloodcord.Interaction),
+}
+
+pub struct Request { source: Source, responded: bool = false }
+
+pub fn Request.from_message(event: bloodcord.MessageCreateEvent) -> Request { Request { source: .Message(event.clone()) } }
+
+pub fn Request.from_interaction(interaction: bloodcord.Interaction) -> Request { Request { source: .Slash(interaction.clone()) } }
+
+pub fn Request.is_slash(x: Request) -> bool { x.source is .Slash(_) }
+
+pub fn Request.guild(x: Request) -> Option<bloodcord.GuildId> {
+    match x.source { .Message(event) => event.guild_id, .Slash(interaction) => interaction.guild_id }
+}
+
+pub fn Request.channel(x: Request) -> bloodcord.ChannelId {
+    match x.source {
+        .Message(event) => event.message.channel_id,
+        .Slash(interaction) => interaction.channel_id ?? bloodcord.ChannelId { value: 0 },
+    }
+}
+
+pub fn Request.user(x: Request) -> Option<bloodcord.User> {
+    match x.source { .Message(event) => .Some(event.message.author.clone()), .Slash(interaction) => interaction.sender() }
+}
+
+pub fn Request.defer_reply(mut x: Request) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    if x.source is .Slash(interaction) {
+        interaction.defer_reply()?
+        x.responded = true
+    }
+}
+
+pub fn Request.send(mut x: Request, message: bloodcord.MessageCreate, files: Vec<bloodcord.Upload> = []) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    match x.source {
+        .Message(event) => { let _ = bloodcord.create_message(event.message.channel_id, message, files)? },
+        .Slash(interaction) => if x.responded { follow_up(interaction, message, files)? } else { interaction.respond(message, files)? },
+    }
+    x.responded = true
+}
+
+priv fn follow_up(interaction: bloodcord.Interaction, message: bloodcord.MessageCreate, files: Vec<bloodcord.Upload>) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let body = bloodcord.WebhookMessageCreate { content: message.content.clone(), embeds: message.embeds.clone(), flags: message.flags }
+    let _ = bloodcord.execute_webhook(bloodcord.WebhookId { value: interaction.application_id.value }, interaction.token, body, bloodcord.ExecuteWebhookQuery {}, files)?
+}
+
+pub fn Request.send_privately(mut x: Request, message: bloodcord.MessageCreate) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let flags: Option<bloodcord.Flags<bloodcord.MessageFlag>> = if x.is_slash() { .Some(bloodcord.Flags.of([.Ephemeral])) } else { .None }
+    x.send(bloodcord.MessageCreate { flags, ..message.clone() })?
+}
+
+pub fn Request.reply(mut x: Request, content: str) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    x.send(bloodcord.MessageCreate { content: content.clone() })?
+}

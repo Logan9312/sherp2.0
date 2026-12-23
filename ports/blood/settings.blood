@@ -1,0 +1,95 @@
+namespace sherp
+
+pub struct Board {
+    pub key: str,
+    pub label: str,
+    pub title: str,
+    pub channel: bloodcord.ChannelId,
+    pub emoji: str,
+    pub threshold: i64,
+    pub other_threshold: Option<i64>,
+    pub excluded: Vec<str>,
+    pub color: i64,
+}
+
+pub struct Settings {
+    pub guilds: Vec<bloodcord.GuildId>,
+    pub snipe_seconds: f64,
+    pub database: str,
+    pub starboard: Board,
+    pub wall_of_shame: Board,
+}
+
+pub fn Settings.default() -> Settings {
+    Settings {
+        guilds: [bloodcord.GuildId { value: 402891511991369740 }],
+        snipe_seconds: 10.0,
+        database: "db/boards.db",
+        starboard: Board {
+            key: "onphone",
+            label: "starboard",
+            title: "OnPhone Leaderboard",
+            channel: bloodcord.ChannelId { value: 1133260871049691257 },
+            emoji: "<:OnPhone:1062142401973588039>",
+            threshold: 3,
+            other_threshold: .Some(5),
+            excluded: ["<:ban:939740396286791741>"],
+            color: 0x1f8b4c,
+        },
+        wall_of_shame: Board {
+            key: "ban",
+            label: "wall of shame",
+            title: "Wall of Shame Leaderboard",
+            channel: bloodcord.ChannelId { value: 1519463378903629824 },
+            emoji: "<:ban:939740396286791741>",
+            threshold: 3,
+            other_threshold: .None,
+            excluded: [],
+            color: 0x992d22,
+        },
+    }
+}
+
+pub fn Settings.boards(x: Settings) -> Vec<Board> { [x.starboard.clone(), x.wall_of_shame.clone()] }
+
+pub fn Settings.load() -> Settings needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error } {
+    if !std.sys.Fs.exists("bot_config.toml")? { return Settings.default() }
+    Settings.parse(std.sys.Fs.read_text("bot_config.toml")?)?
+}
+
+pub fn Settings.parse(text: str) -> Settings fails { toml.Error } {
+    let settings = Settings.default()
+    let config = toml.parse(text)?
+    if config.get_table("general") is .Some(general) && general.get_array("guild_ids") is .Some(ids) {
+        settings.guilds = [bloodcord.GuildId { value: id.to_u64() } for id in integers(ids)]
+    }
+    if config.get_table("snipe") is .Some(snipe) {
+        if snipe.get_float("timer") is .Some(seconds) { settings.snipe_seconds = seconds }
+        if snipe.get_int("timer") is .Some(seconds) { settings.snipe_seconds = seconds.to_f64() }
+    }
+    if config.get_table("boards") is .Some(boards) && boards.get_str("db_path") is .Some(path) { settings.database = path }
+    if config.get_table("starboard") is .Some(table) { read_board(mut settings.starboard, table, "onphone") }
+    if config.get_table("wallofshame") is .Some(table) { read_board(mut settings.wall_of_shame, table, "ban") }
+    settings
+}
+
+priv fn read_board(mut board: Board, table: toml.Value, prefix: str) {
+    if table.get_int("channel") is .Some(id) { board.channel = bloodcord.ChannelId { value: id.to_u64() } }
+    if table.get_str("emoji") is .Some(emoji) { board.emoji = emoji }
+    if table.get_str("${prefix}_emoji") is .Some(emoji) && emoji != "" { board.emoji = emoji }
+    if table.get_int("${prefix}_threshold") is .Some(count) { board.threshold = count }
+    if board.other_threshold is .Some(_) && table.get_int("other_threshold") is .Some(count) { board.other_threshold = .Some(count) }
+    if table.get_array("excluded_emojis") is .Some(emojis) { board.excluded = strings(emojis) }
+}
+
+priv fn integers(values: Vec<toml.Value>) -> Vec<i64> {
+    let found: Vec<i64> = []
+    for value in values { if value is .Int(n) { found.push(n) } }
+    found
+}
+
+priv fn strings(values: Vec<toml.Value>) -> Vec<str> {
+    let found: Vec<str> = []
+    for value in values { if value is .Str(text) { found.push(text.clone()) } }
+    found
+}

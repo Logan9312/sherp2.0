@@ -1,0 +1,169 @@
+namespace sherp
+
+pub enum BenchError { Usage, UnknownCase(str), UnknownAction(str) }
+
+@derive(std.Json)
+priv struct Step { action: str, message: u64, user: u64 = 0, bot_author: bool = false }
+
+@derive(std.Json)
+priv struct Workload { r#static: Vec<str>, course: Vec<Vec<str>>, board: Vec<Step> }
+
+@derive(std.Json)
+priv struct Verification {
+    r#static: Vec<str>,
+    course: Vec<str>,
+    rank: Vec<Vec<i64>>,
+    guild: Vec<str>,
+    global: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct Startup { guilds: u64, commands: u64, @std.Json(omit_empty) rss_kib: Option<u64> }
+
+@derive(std.Json)
+priv struct Timing { elapsed_ns: u64, check: u64, sqlite: str, @std.Json(omit_empty) rss_kib: Option<u64> }
+
+priv fn course_answer(data: Data, query: Vec<str>) -> str {
+    data.course_reply(if query[0] == "prereq" { .Prerequisites } else { .Description }, query[1], query[2])
+}
+
+priv fn unranked_scores() -> Vec<Score> {
+    [Score { user: i + 1000, points: ((i * 73) % 61).to_i64() - 30 } for i in 0u64..1000]
+}
+
+priv fn memory_kib() -> Option<u64> needs { std.sys.Env } {
+    if std.sys.Env.var("SHERP_BENCH_MEMORY") != .Some("1") { return .None }
+    .Some((std.perf.rss_bytes() ?? 0) / 1024)
+}
+
+priv layer Offline: bloodcord.Rest {
+    fn send(request: bloodcord.Request) -> str fails { bloodcord.ApiError } { fail .Transport { detail: "offline: ${request.path}" } }
+}
+
+priv fn print_json<T: std.Json>(value: T) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${std.json.encode(value)}\n")?
+}
+
+priv fn load_workload() -> Workload needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    read_json<Workload>("benchmarks/workloads.json")?
+}
+
+priv fn names(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Vec<str> { [command.name.clone() for command in commands] }
+
+priv fn offline_commands(settings: Settings, data: Data) -> Published
+    needs { bloodcord.Host } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    provide { Offline, Memory, NoStore, RecentSnipes, HttpDownloads, Bot(Sherp { settings: settings.clone(), data: data.clone() }) } {
+        sort_commands(bloodcord.command_definitions()?, true)
+    }
+}
+
+pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host } fails {
+    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bsqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
+} {
+    if arguments.len() != 3 { fail BenchError.Usage }
+    let iterations = std.num.parse_u64(arguments[1]) ?? fail BenchError.Usage
+    let path = arguments[2]
+    match arguments[0] {
+        "startup" => measure_startup(path)?,
+        "verify" => verify_replies()?,
+        "static" => {
+            let data = Data.load()?
+            let inputs = load_workload()?.r#static
+            let check: u64 = 0
+            let started = std.perf.now_ns()
+            for i in 0..iterations { if data.static_reply(inputs[i % inputs.len()]) is .Some(_) { check += 1 } }
+            print_timing(started, check)?
+        },
+        "course" => {
+            let data = Data.load()?
+            let inputs = load_workload()?.course
+            let check: u64 = 0
+            let started = std.perf.now_ns()
+            for i in 0..iterations { if course_answer(data, inputs[i % inputs.len()]).starts_with("**") { check += 1 } }
+            print_timing(started, check)?
+        },
+        "rank" => {
+            let scores = unranked_scores()
+            let check: u64 = 0
+            let started = std.perf.now_ns()
+            for i in 0..iterations {
+                let ranked = rank_scores(scores, .Some(100001))
+                let entry = ranked[i % ranked.len()]
+                check += entry.user + entry.rank
+            }
+            print_timing(started, check)?
+        },
+        "board" => measure_board(iterations, path)?,
+        case => fail .UnknownCase(case.clone()),
+    }
+}
+
+priv fn print_timing(started: u64, check: u64) needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let elapsed_ns = std.perf.now_ns() - started
+    print_json(Timing { elapsed_ns, check, sqlite: "bsqlite 0.0.20", rss_kib: memory_kib() })?
+}
+
+priv fn measure_startup(path: str) needs { bloodcord.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bsqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
+    let settings = Settings.load()?
+    let data = Data.load()?
+    let database = open_database(path, Scripts.load(SHARED_FILES)?)?
+    defer close_database(move database)
+    let published = offline_commands(settings, data)?
+    print_json(Startup {
+        guilds: settings.guilds.len(),
+        commands: published.guild.len() + published.global.len(),
+        rss_kib: memory_kib(),
+    })?
+}
+
+priv fn verify_replies() needs { bloodcord.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bloodcord.ApiError, bloodcord.BadCommand } {
+    let settings = Settings.load()?
+    let data = Data.load()?
+    let work = load_workload()?
+    let sherp = Sherp { settings: settings.clone(), data: data.clone(), published: offline_commands(settings, data)? }
+    print_json(Verification {
+        r#static: [data.static_reply(message) ?? "" for message in work.r#static],
+        course: [course_answer(data, query) for query in work.course],
+        rank: [[entry.user.to_i64(), entry.points, entry.rank.to_i64()] for entry in rank_scores(unranked_scores(), .Some(100001))],
+        guild: if settings.guilds.is_empty() { [] } else { names(sherp.commands_for(.Some(settings.guilds[0]))) },
+        global: names(sherp.commands_for(.None)),
+    })?
+}
+
+priv fn measure_board(iterations: u64, path: str) needs { bloodcord.Host }
+    fails { BenchError, std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error } {
+    let work = load_workload()?
+    let scripts = Scripts.load(SHARED_FILES)?
+    let database = open_database(path, scripts)?
+    defer close_database(move database)
+    provide { Sqlite(database, scripts) } {
+        let check: u64 = 0
+        let started = std.perf.now_ns()
+        for i in 0..iterations { for step in work.board { check += board_step(step, i)? } }
+        print_timing(started, check)?
+    }
+}
+
+priv fn board_step(step: Step, i: u64) -> u64 needs { Store } fails { BenchError, bsqlite.Error } {
+    let board = if i % 2 == 1 { "ban" } else { "onphone" }
+    let guild = bloodcord.GuildId { value: if i % 2 == 1 { 43 } else { 42 } }
+    let message = bloodcord.MessageId { value: 1000 + i * 4 + step.message }
+    let user = bloodcord.UserId { value: step.user + (i % 64) * 16 }
+    let author: Option<bloodcord.UserId> = if step.bot_author { .None } else { .Some(bloodcord.UserId { value: 7000 + i % 64 }) }
+    match step.action {
+        "add" => Store.add_reaction(board, guild, message, author, user)?,
+        "remove" => Store.remove_reactions(board, message, .Some(user))?,
+        "clear" => Store.remove_reactions(board, message, .None)?,
+        "publish" => {
+            let post = Post { id: bloodcord.MessageId { value: message.value + 1000000 }, channel: bloodcord.ChannelId { value: 203 }, emoji: "⭐" }
+            Store.publish(board, guild, message, author, post)?
+        },
+        "forget" => Store.forget_message(board, message)?,
+        "read-post" => return match Store.post(board, message)? { .Some(post) => post.id.value, .None => 0 },
+        "delete-post" => Store.delete_post(board, message)?,
+        action => fail .UnknownAction(action.clone()),
+    }
+    0
+}

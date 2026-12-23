@@ -1,0 +1,140 @@
+namespace sherp
+
+pub const SHARED_FILES: str = "ports/shared"
+
+@derive(std.Json)
+pub struct Course {
+    pub name: str,
+    pub faculty: str,
+    pub desc: Option<str>,
+    pub raw: Option<str>,
+}
+
+@derive(std.Json)
+pub struct Photo {
+    pub title: str,
+    pub description: str,
+    pub image: str,
+    pub file: str = "",
+}
+
+@derive(std.Json)
+pub struct Slogan { pub message: str, pub image: str }
+
+@derive(std.Json)
+priv struct Catalog { courses: Map<str, Map<str, Course>> }
+
+@derive(std.Json)
+priv struct EightBall { options: Vec<str> }
+
+@derive(std.Json)
+priv struct Kattis { book: str }
+
+@derive(std.Json)
+priv struct Problems { easy: Vec<str>, medium: Vec<str>, hard: Vec<str> }
+
+pub struct Data {
+    pub replies: Map<str, str>,
+    pub pastas: Vec<str>,
+    pub answers: Vec<str>,
+    pub courses: Map<str, Map<str, Course>>,
+    pub kattis_book: str,
+    pub problems: Vec<Vec<str>>,
+    pub categories: Map<str, Vec<str>>,
+    pub slogans: Map<str, Slogan>,
+    pub photos: Map<str, Photo>,
+}
+
+priv fn read_json<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<T>(std.sys.Fs.read_text(path)?)?
+}
+
+pub fn Data.load() -> Data needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let Problems { easy, medium, hard } = read_json<Problems>("data/problems.json")?
+    let any = easy.clone()
+    any.append_cloned(medium)
+    any.append_cloned(hard)
+    Data {
+        replies: read_json<Map<str, str>>("data/commands.json")?,
+        pastas: read_json<Vec<str>>("data/copypasta.json")?,
+        answers: read_json<EightBall>("data/8ball.json")?.options,
+        courses: read_json<Catalog>("data/ualberta.ca.json")?.courses,
+        kattis_book: read_json<Kattis>("data/kattis.json")?.book,
+        problems: [easy, medium, hard, any],
+        categories: read_json<Map<str, Vec<str>>>("data/specific.json")?,
+        slogans: read_json<Map<str, Slogan>>("data/ship-thresholds.json")?,
+        photos: read_json<Map<str, Photo>>("$SHARED_FILES/photos.json")?,
+    }
+}
+
+priv fn is_python_space(c: u32) -> bool {
+    c >= 0x1c && c <= 0x1f || std.text.is_whitespace(std.text.Char(c))
+}
+
+pub fn strip(text: str) -> str {
+    let start = text.len()
+    let end: u64 = 0
+    let kept = false
+    for (at, c) in text.char_indices() {
+        if kept { end = at }
+        kept = !is_python_space(c)
+        if kept { start = std.num.min(start, at) }
+    }
+    if kept { end = text.len() }
+    if end == 0 { "" } else { text[start..end] }
+}
+
+pub fn first_word(text: str) -> str {
+    for (at, c) in text.char_indices() { if is_python_space(c) { return text[..at] } }
+    text.clone()
+}
+
+pub fn Data.static_reply(x: Data, message: str) -> Option<str> {
+    let command = strip(message).clone()
+    if !command.starts_with("?") || command.contains(" ") { return .None }
+    let lowered = std.text.lower(command.replace("İ", "i\u{307}"))
+    x.replies.lookup(lowered)
+}
+
+@derive(Copy)
+pub enum CourseDetail { Prerequisites, Description }
+
+pub fn Data.course_reply(x: Data, detail: CourseDetail, department: str, course: str) -> str {
+    let dept = std.text.upper(strip(department))
+    let code = std.text.upper(strip(course))
+    let .Some(courses) = x.courses.get_view(dept) else { return "Could not find **$dept**" }
+    let .Some(found) = courses.get_view(code) else { return "Could not find **$code** in the $dept department" }
+    let heading = "**$dept $code - ${found.name}**\n"
+    match detail {
+        .Prerequisites => "$heading${found.raw ?? "No prerequisites"}",
+        .Description => match found.desc {
+            .Some(desc) => "$heading${found.faculty}\n$desc",
+            .None => "There is no available course description for **$dept $code**.",
+        },
+    }
+}
+
+pub fn choose(options: Vec<str>) -> str needs { std.sys.Random } {
+    if options.is_empty() { return "" }
+    let pick = try { std.rand.below(std.rand.Bound(options.len()))? } catch { std.os.Errno { .. } => 0 }
+    options[pick].clone()
+}
+
+pub fn Data.problem_reply(x: Data, difficulty: i64) -> str needs { std.sys.Random } {
+    if difficulty < 0 || difficulty >= x.problems.len().to_i64() { return "Invalid problem difficulty" }
+    "https://open.kattis.com/problems/${choose(x.problems[difficulty.to_u64()])}"
+}
+
+pub fn Data.category_reply(x: Data, category: str) -> str needs { std.sys.Random } {
+    if x.categories.get_view(category) is .Some(problems) { return "https://open.kattis.com/problems/${choose(problems)}" }
+    let reply = "No problem from this category found!\nTry one of these categories instead:\n"
+    for name in x.categories.keys_view() { reply.push("$name\n") }
+    reply
+}
+
+pub fn Data.slogan(x: Data, compatibility: u64) -> Slogan {
+    for (threshold, slogan) in x.slogans.entries() {
+        if compatibility >= (std.num.parse_u64(threshold) ?? std.u64.MAX) { return slogan.clone() }
+    }
+    Slogan { message: "", image: "" }
+}

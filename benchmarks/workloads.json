@@ -1,0 +1,41 @@
+{
+  "static": [
+    "?hello", "?github", "?HELP", " ?health\n", "?sharon", "?sherp-cmput",
+    "?pasta", "ordinary chat", "I use ?github", "?github link", " ?VIM ",
+    "?photo", "?nvim", "?unknown", "?GITHUB\t", "?bbq25", "?mason",
+    "?contribute", "\u001c?TY\u001f", "?SKİLL", "?sKill", "", "//", "?github\tlink"
+  ],
+  "course": [
+    ["desc", " cmput ", " 229 "], ["prereq", "CMPUT", "272"],
+    ["desc", "MATH", "225"], ["prereq", " cmput", " 201"],
+    ["desc", "STAT", "151"], ["prereq", "Math", "154"],
+    ["desc", " ENGL ", "102"], ["prereq", "ECE", "202"],
+    ["desc", "cmp", "229"], ["desc", "CMPUT", "000"],
+    ["desc", "PHYS", "124"], ["prereq", "CHEM", "101"]
+  ],
+  "board": [
+    {"action":"add","message":0,"user":101},
+    {"action":"add","message":0,"user":101},
+    {"action":"add","message":0,"user":102},
+    {"action":"add","message":0,"user":103},
+    {"action":"remove","message":0,"user":103},
+    {"action":"add","message":0,"user":104},
+    {"action":"publish","message":0},
+    {"action":"publish","message":0},
+    {"action":"add","message":0,"user":105},
+    {"action":"remove","message":0,"user":101},
+    {"action":"add","message":0,"user":101},
+    {"action":"remove","message":0,"user":105},
+    {"action":"read-post","message":0},
+    {"action":"add","message":1,"user":101},
+    {"action":"add","message":1,"user":102},
+    {"action":"forget","message":1},
+    {"action":"add","message":2,"user":102},
+    {"action":"clear","message":2},
+    {"action":"publish","message":2},
+    {"action":"delete-post","message":2},
+    {"action":"add","message":3,"user":103,"bot_author":true},
+    {"action":"publish","message":3,"bot_author":true},
+    {"action":"clear","message":3,"bot_author":true}
+  ]
+}

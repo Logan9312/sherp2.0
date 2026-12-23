@@ -1,0 +1,134 @@
+namespace sherp
+
+priv const CACHED_MESSAGES: u64 = 1000
+
+@derive(Copy)
+priv struct CachedChannel { nsfw: bool, parent: Option<bloodcord.ChannelId> }
+
+priv struct CachedGuild {
+    emojis: Vec<bloodcord.Emoji> = [],
+    my_roles: Vec<bloodcord.RoleId> = [],
+    names: Map<bloodcord.UserId, str> = Map.new<bloodcord.UserId, str>(),
+}
+
+pub struct CacheState {
+    application: Option<bloodcord.ApplicationId> = .None,
+    me: Option<bloodcord.UserId> = .None,
+    messages: Map<bloodcord.MessageId, bloodcord.MessageCreateEvent> = Map.new<bloodcord.MessageId, bloodcord.MessageCreateEvent>(),
+    deleted: Map<bloodcord.MessageId, bloodcord.MessageCreateEvent> = Map.new<bloodcord.MessageId, bloodcord.MessageCreateEvent>(),
+    channels: Map<bloodcord.ChannelId, CachedChannel> = Map.new<bloodcord.ChannelId, CachedChannel>(),
+    guilds: Map<bloodcord.GuildId, CachedGuild> = Map.new<bloodcord.GuildId, CachedGuild>(),
+}
+
+pub shareable service Cache {
+    fn observe(event: bloodcord.Event);
+    fn application() -> Option<bloodcord.ApplicationId>;
+    fn take_deleted(message: bloodcord.MessageId) -> Option<bloodcord.MessageCreateEvent>;
+    fn message_count() -> u64;
+    fn member_name(guild: bloodcord.GuildId, user: bloodcord.UserId) -> Option<str>;
+    fn can_use_emoji(emoji: bloodcord.EmojiId) -> bool;
+    fn channel(channel: bloodcord.ChannelId) -> Option<CachedChannel>;
+}
+
+pub layer Memory: Cache {
+    let state: std.sync.Shared<std.sync.Mutex<CacheState>> = std.sync.Shared.new_mutex<CacheState>(CacheState {})
+
+    fn observe(event: bloodcord.Event) { std.sync.Shared.with_mutex(state) { mut cache => remember(mut cache, event) } }
+    fn application() -> Option<bloodcord.ApplicationId> { std.sync.Shared.with_mutex(state) { mut cache => cache.application } }
+    fn take_deleted(message: bloodcord.MessageId) -> Option<bloodcord.MessageCreateEvent> {
+        std.sync.Shared.with_mutex(state) { mut cache => cache.deleted.remove(message) }
+    }
+    fn message_count() -> u64 { std.sync.Shared.with_mutex(state) { mut cache => cache.messages.len() } }
+    fn member_name(guild: bloodcord.GuildId, user: bloodcord.UserId) -> Option<str> {
+        std.sync.Shared.with_mutex(state) { mut cache => name_in_guild(cache, guild, user) }
+    }
+    fn can_use_emoji(emoji: bloodcord.EmojiId) -> bool {
+        std.sync.Shared.with_mutex(state) { mut cache => emoji_is_usable(cache, emoji) }
+    }
+    fn channel(channel: bloodcord.ChannelId) -> Option<CachedChannel> {
+        std.sync.Shared.with_mutex(state) { mut cache => cache.channels.lookup(channel) }
+    }
+}
+
+priv fn name_in_guild(cache: CacheState, guild: bloodcord.GuildId, user: bloodcord.UserId) -> Option<str> {
+    let .Some(found) = cache.guilds.get_view(guild) else { return .None }
+    found.names.lookup(user)
+}
+
+priv fn emoji_is_usable(cache: CacheState, id: bloodcord.EmojiId) -> bool {
+    for guild in cache.guilds.values_view() {
+        for emoji in guild.emojis {
+            if emoji.id != id { continue }
+            if emoji.available == .Some(false) { return false }
+            return emoji.roles.is_empty() || emoji.roles.any({ role => guild.my_roles.contains(role) })
+        }
+    }
+    false
+}
+
+pub fn display_name(user: bloodcord.User, nick: Option<str>) -> str {
+    let nickname = nick.clone() ?? ""
+    if nickname != "" { return nickname }
+    let global_name = user.global_name.clone() ?? ""
+    if global_name != "" { global_name } else { user.username.clone() }
+}
+
+priv fn remember(mut cache: CacheState, event: bloodcord.Event) {
+    match event {
+        .Ready(ready) => {
+            cache.application = .Some(ready.application.id)
+            cache.me = .Some(ready.user.id)
+        },
+        .MessageCreate(message) => {
+            cache.messages.insert(message.message.id, message.clone())
+            if cache.messages.len() > CACHED_MESSAGES {
+                let oldest = cache.messages.keys_view()[0]
+                let _ = cache.messages.shift_remove(oldest)
+            }
+        },
+        .MessageUpdate(edited) => if cache.messages.contains(edited.message.id) { cache.messages.insert(edited.message.id, edited.clone()) },
+        .MessageDelete(deleted) => if cache.messages.shift_remove(deleted.id) is .Some(message) { cache.deleted.insert(deleted.id, message.clone()) },
+        .MessageDeleteBulk(deleted) => for id in deleted.ids { let _ = cache.messages.shift_remove(id) },
+        .ChannelCreate(channel) | .ChannelUpdate(channel) | .ThreadUpdate(channel) => remember_channel(mut cache, channel),
+        .ThreadCreate(created) => remember_channel(mut cache, created.channel),
+        .ChannelDelete(channel) => { let _ = cache.channels.remove(channel.id) },
+        .GuildCreate(created) => {
+            for channel in created.channels { remember_channel(mut cache, channel) }
+            for thread in created.threads { remember_channel(mut cache, thread) }
+            cache.guilds.insert(created.guild.id, CachedGuild { emojis: created.guild.emojis.clone() })
+            for member in created.members { remember_member(mut cache, created.guild.id, member) }
+        },
+        .GuildDelete(gone) => { let _ = cache.guilds.remove(gone.id) },
+        .GuildEmojisUpdate(updated) => with_guild(mut cache, updated.guild_id) { mut guild => guild.emojis = updated.emojis.clone() },
+        .GuildMembersChunk(chunk) => for member in chunk.members { remember_member(mut cache, chunk.guild_id, member) },
+        .GuildMemberAdd(joined) => remember_member(mut cache, joined.guild_id, joined.guild_member),
+        .GuildMemberRemove(left) => with_guild(mut cache, left.guild_id) { mut guild => { let _ = guild.names.remove(left.user.id) } },
+        .GuildMemberUpdate(updated) => remember_name(mut cache, updated.guild_id, updated.user, updated.nick, updated.roles),
+        _ => (),
+    }
+}
+
+priv fn with_guild(mut cache: CacheState, id: bloodcord.GuildId, change: |mut CachedGuild| -> ()) {
+    if cache.guilds.index_of_opt(id) is .Some(at) { cache.guilds.with_value_mut(at) { mut guild => change(mut guild) } }
+}
+
+priv fn remember_channel(mut cache: CacheState, channel: bloodcord.Channel) {
+    cache.channels.insert(channel.id, cached_channel(channel))
+}
+
+priv fn cached_channel(channel: bloodcord.Channel) -> CachedChannel {
+    let is_thread = channel.type is .AnnouncementThread | .PublicThread | .PrivateThread
+    CachedChannel { nsfw: channel.nsfw ?? false, parent: if is_thread { channel.parent_id } else { .None } }
+}
+
+priv fn remember_member(mut cache: CacheState, guild: bloodcord.GuildId, member: bloodcord.GuildMember) {
+    if member.user is .Some(user) { remember_name(mut cache, guild, user, member.nick, member.roles) }
+}
+
+priv fn remember_name(mut cache: CacheState, guild: bloodcord.GuildId, user: bloodcord.User, nick: Option<str>, roles: Vec<bloodcord.RoleId>) {
+    let is_me = cache.me == .Some(user.id)
+    with_guild(mut cache, guild) { mut found =>
+        found.names.insert(user.id, display_name(user, nick))
+        if is_me { found.my_roles = roles.clone() }
+    }
+}

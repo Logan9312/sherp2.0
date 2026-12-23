@@ -1,0 +1,28 @@
+namespace sherp
+
+@derive(Copy, Eq, std.Show)
+pub struct Ranked { pub user: u64, pub points: i64, pub rank: u64 }
+
+pub fn rank_scores(scores: Vec<Score>, include: Option<u64>) -> Vec<Ranked> {
+    let sorted = scores.clone()
+    if include is .Some(user) && !scores.any({ score => score.user == user }) { sorted.push(Score { user, points: 0 }) }
+    sorted.sort_by({ a, b => if a.points == b.points { std.Ord.cmp(a.user, b.user) } else { std.Ord.cmp(b.points, a.points) } })
+    let ranked: Vec<Ranked> = Vec.with_capacity<Ranked>(sorted.len())
+    let rank: u64 = 0
+    for i in 0..sorted.len() {
+        let score = sorted[i]
+        if i == 0 || score.points != sorted[i - 1].points { rank = i + 1 }
+        ranked.push(Ranked { user: score.user, points: score.points, rank })
+    }
+    ranked
+}
+
+pub fn points_text(points: i64) -> str {
+    let digits = "${points.abs()}"
+    let text = if points < 0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { text.push(",") }
+        text.push(digits[i..i + 1])
+    }
+    if points == 1 || points == -1 { "$text pt" } else { "$text pts" }
+}

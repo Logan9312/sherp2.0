@@ -1,0 +1,115 @@
+namespace sherp
+
+pub struct Published {
+    pub guild: Vec<bloodcord.ApplicationCommandCreate> = [],
+    pub global: Vec<bloodcord.ApplicationCommandCreate> = [],
+}
+
+pub struct Sherp { pub settings: Settings, pub data: Data, pub published: Published = Published {} }
+
+pub fn sort_commands(definitions: Vec<bloodcord.ApplicationCommandCreate>, leaderboards_available: bool) -> Published {
+    let published = Published {}
+    for command in definitions {
+        if is_leaderboard(command.name) && !leaderboards_available { continue }
+        if find_simple(global_commands(), command.name) is .Some(_) { published.global.push(command.clone()) } else { published.guild.push(command.clone()) }
+    }
+    published
+}
+
+pub fn Sherp.commands_for(x: Sherp, guild: Option<bloodcord.GuildId>) -> Vec<bloodcord.ApplicationCommandCreate> {
+    let configured = x.settings.guilds
+    if guild is .Some(id) { return if configured.contains(id) { x.published.guild.clone() } else { [] } }
+    let commands = x.published.global.clone()
+    if configured.is_empty() { commands.append_cloned(x.published.guild) }
+    commands
+}
+
+priv fn publish(sherp: Sherp, guild: Option<bloodcord.GuildId>) -> u64 needs { bloodcord.Rest, Cache } fails { bloodcord.ApiError } {
+    let application = Cache.application() ?? bloodcord.get_my_application()?.id
+    let commands = sherp.commands_for(guild)
+    match guild {
+        .Some(id) => bloodcord.bulk_set_guild_application_commands(application, id, commands)?.len(),
+        .None => bloodcord.bulk_set_application_commands(application, commands)?.len(),
+    }
+}
+
+priv fn publish_to_guilds(sherp: Sherp) needs { bloodcord.Rest, Cache, std.Log } {
+    for guild in sherp.settings.guilds {
+        try { std.Log.info("published ${publish(sherp, .Some(guild))?} commands to $guild") } catch {
+            err => std.Log.error("couldn't publish commands to $guild: $err"),
+        }
+    }
+}
+
+priv fn sync(mut request: Request, sherp: Sherp) needs { bloodcord.Rest, Cache } fails { bloodcord.ApiError } {
+    request.defer_reply()?
+    request.reply("Synced ${publish(sherp, request.guild())?} commands")?
+}
+
+priv fn run_shared(mut request: Request, name: str, sherp: Sherp)
+    needs { bloodcord.Rest, Store, Cache, Snipes, std.sys.Fs, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
+    if sherp.data.photos.get_view(name) is .Some(photo) { return send_photo(mut request, photo)? }
+    if find_simple(guild_simple_commands(), name) is .Some(_) { return show_leaderboard(mut request, sherp.settings, name)? }
+    match name {
+        "8ball" => request.reply(choose(sherp.data.answers))?,
+        "snipe" => snipe(mut request)?,
+        "sync" => sync(mut request, sherp)?,
+        _ => (),
+    }
+}
+
+priv fn answer_message(event: bloodcord.MessageCreateEvent, sherp: Sherp)
+    needs { bloodcord.Rest, Store, Cache, Snipes, std.sys.Fs, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
+    let message = event.message
+    if message.author.bot == .Some(true) { return }
+    let request = Request.from_message(event)
+    if event.guild_id is .None && message.author.id == SHERP { forward_sherp_reply(message)? }
+    if sherp.data.static_reply(message.content) is .Some(reply) { return request.reply(reply)? }
+    if message.content.contains("?pasta") { request.reply(choose(sherp.data.pastas))? }
+    if !message.content.starts_with("?") { return }
+    let name = first_word(message.content[1..])
+    if name != "help" { return run_shared(mut request, name, sherp)? }
+    let words = strip(message.content[5..])
+    let topic = first_word(words)
+    if topic != "" { request.reply(help_reply(topic, topic != words, Store.available()))? }
+}
+
+pub layer Bot(sherp: Sherp): bloodcord.Handler
+    needs { bloodcord.Rest, Store, Cache, Snipes, Downloads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.Log } {
+    fn commands(mut bot: bloodcord.Commands) fails { bloodcord.ApiError, bloodcord.BadCommand } {
+        let data = sherp.data
+        bot.route(PASTA) { slash => slash.reply(choose(data.pastas))? }?
+        bot.group(KATTIS) { kattis =>
+            kattis.route(KATTIS_BOOK) { slash => slash.reply(data.kattis_book)? }?
+            kattis.route(kattis_problem()) { slash => slash.reply(data.problem_reply(slash.options.difficulty))? }?
+            kattis.route(KATTIS_CATEGORY) { slash => slash.reply(data.category_reply(slash.options.category))? }?
+            kattis.route(KATTIS_RANK) { slash => slash.reply("https://open.kattis.com/ranklist")? }?
+            kattis.route(KATTIS_CONTESTS) { slash => slash.reply("https://open.kattis.com/problem-sources/")? }?
+        }
+        bot.group(COURSE) { course =>
+            course.route(PREREQ) { slash => slash.reply(data.course_reply(.Prerequisites, slash.options.department, slash.options.course))? }?
+            course.route(DESC) { slash => slash.reply(data.course_reply(.Description, slash.options.department, slash.options.course))? }?
+        }
+        bot.route(SHERPMAIL, send_sherpmail)?
+        bot.route(SHIP) { slash => ship(slash, data)? }?
+        for (name, reply) in data.replies.entries() {
+            if !name.starts_with("?") { continue }
+            let command = SimpleCommand { name: name[1..].clone(), description: "Run the ${name[1..]} command." }
+            bot.route(command.command()) { slash => slash.reply(reply)? }?
+        }
+        let shared = guild_simple_commands()
+        shared.append_move(global_commands())
+        for command in shared {
+            bot.route(command.command()) { slash =>
+                let request = Request.from_interaction(slash.interaction)
+                run_shared(mut request, command.name, sherp)?
+            }?
+        }
+    }
+
+    fn events(mut on: bloodcord.Events) fails { bloodcord.ApiError } {
+        on.ready { _ready => publish_to_guilds(sherp) }
+        on.message_delete { deleted => capture_deleted(deleted, sherp.settings.snipe_seconds) }
+        on.message_create { event => answer_message(event, sherp)? }
+    }
+}

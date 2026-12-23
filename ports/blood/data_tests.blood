@@ -1,0 +1,66 @@
+namespace sherp
+
+test "strip removes what Python calls whitespace" {
+    assert strip(" \t?hello\u{1c}\u{a0}\n") == "?hello"
+    assert strip("a b") == "a b"
+    assert strip(" \n") == ""
+    assert strip("é ") == "é"
+    assert first_word("snipe\u{1f}now") == "snipe"
+    assert first_word("snipe") == "snipe"
+}
+
+test "points read like Python's thousands separators" {
+    for (points, text) in [(0i64, "0 pts"), (1, "1 pt"), (-1, "-1 pt"), (999, "999 pts"), (-1234, "-1,234 pts"), (1234567, "1,234,567 pts")] {
+        assert points_text(points) == text
+    }
+}
+
+test "tied scores share a rank" {
+    let ranked = rank_scores([Score { user: 9, points: 2 }, Score { user: 4, points: 5 }, Score { user: 3, points: 2 }], .Some(7))
+    assert ranked == [
+        Ranked { user: 4, points: 5, rank: 1 },
+        Ranked { user: 3, points: 2, rank: 2 },
+        Ranked { user: 9, points: 2, rank: 2 },
+        Ranked { user: 7, points: 0, rank: 4 },
+    ]
+}
+
+test "a position shows the five people either side" {
+    provide { Memory } {
+        let scores = [Score { user: i, points: 100 - i.to_i64() } for i in 1u64..=30]
+        let embed = position_embed(test_settings().starboard, GUILD, scores, bloodcord.UserId { value: 15 })
+        let lines = embed.description.lines()
+        assert lines[0] == "⭐ You are **#15** of 30 with **85 pts**."
+        assert lines.len() == 13
+        assert lines[2] == "**10.** <@10> — 90 pts"
+        assert lines[7] == "**15. <@15> — 85 pts** ← you"
+        assert lines[12] == "**20.** <@20> — 80 pts"
+    }
+}
+
+test "settings override only what the file names" {
+    let settings = Settings.parse("[general]\nguild_ids = [7]\n[snipe]\ntimer = 3\n[starboard]\nemoji = \"a\"\nonphone_emoji = \"b\"\nother_threshold = 9\n[wallofshame]\nban_threshold = 4")?
+    assert settings.guilds == [bloodcord.GuildId { value: 7 }]
+    assert settings.snipe_seconds == 3.0
+    assert settings.starboard.emoji == "b" && settings.starboard.threshold == 3 && settings.starboard.other_threshold == .Some(9)
+    assert settings.wall_of_shame.threshold == 4 && settings.wall_of_shame.other_threshold is .None
+}
+
+test "the token can come from a .env file" {
+    let file = "# comment\nexport BOT_TOKEN = \"abc=def\"\nOTHER=1"
+    assert env_file_value(file, "BOT_TOKEN") == "abc=def"
+    assert env_file_value(file, "MISSING") == ""
+}
+
+priv fn emoji(id: u64, available: bool, roles: Vec<u64>) -> bloodcord.Emoji {
+    bloodcord.Emoji { id: bloodcord.EmojiId { value: id }, name: "x", available: .Some(available), roles: [bloodcord.RoleId { value: role } for role in roles] }
+}
+
+test "role-locked and unavailable emojis can't be used" {
+    let cache = CacheState {}
+    cache.guilds.insert(GUILD, CachedGuild {
+        emojis: [emoji(11, true, []), emoji(12, true, [21]), emoji(13, true, [22]), emoji(14, false, [])],
+        my_roles: [bloodcord.RoleId { value: 21 }],
+    })
+    assert [emoji_is_usable(cache, bloodcord.EmojiId { value: id }) for id in 11u64..=15] == [true, true, false, false, false]
+}

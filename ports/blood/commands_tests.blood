@@ -1,0 +1,40 @@
+namespace sherp
+
+@derive(std.Json)
+priv struct Manifest { guild: Vec<bloodcord.ApplicationCommandCreate>, global: Vec<bloodcord.ApplicationCommandCreate> }
+
+priv layer Unreachable: bloodcord.Rest {
+    fn send(_request: bloodcord.Request) -> str fails { bloodcord.ApiError } { fail .Transport { detail: "offline" } }
+}
+
+priv fn named(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Map<str, bloodcord.ApplicationCommandCreate> {
+    let found = Map.new<str, bloodcord.ApplicationCommandCreate>()
+    for command in commands { found.insert(command.name.clone(), bloodcord.ApplicationCommandCreate { type: .None, ..command.clone() }) }
+    found
+}
+
+test "the slash commands match the ones the Python bot registers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoStore, Memory, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data() }) } {
+        let expected = read_json<Manifest>("../shared/commands.json")?
+        let ours = sort_commands(bloodcord.command_definitions()?, true)
+        let guild = named(ours.guild)
+        for command in named(expected.guild).values_view() { assert guild.lookup(command.name) == .Some(command.clone()) }
+        assert ours.guild.len() == expected.guild.len() + 1
+        assert guild.lookup("hello").map({ move command => command.description.clone() }) == .Some("Run the hello command.")
+        let global = named(ours.global)
+        for command in named(expected.global).values_view() { assert global.lookup(command.name) == .Some(command.clone()) }
+        assert ours.global.len() == expected.global.len()
+    }
+}
+
+test "each server gets its own commands, and other servers get none" {
+    let hello = bloodcord.ApplicationCommandCreate { name: "hello" }
+    let sync = bloodcord.ApplicationCommandCreate { name: "sync" }
+    let leaderboard = bloodcord.ApplicationCommandCreate { name: "leaderboard" }
+    let sherp = Sherp { settings: test_settings(), data: test_data(), published: sort_commands([hello, sync, leaderboard], false) }
+    assert names(sherp.commands_for(.Some(GUILD))) == ["hello"]
+    assert names(sherp.commands_for(.Some(bloodcord.GuildId { value: 4 }))) == []
+    assert names(sherp.commands_for(.None)) == ["sync"]
+    sherp.settings.guilds = []
+    assert names(sherp.commands_for(.None)) == ["sync", "hello"]
+}

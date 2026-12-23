@@ -1,0 +1,234 @@
+namespace sherp
+
+pub const SHERP: bloodcord.UserId = bloodcord.UserId { value: 212613981465083906 }
+pub const SHERP_REPLIES: bloodcord.ChannelId = bloodcord.ChannelId { value: 1183281507842924645 }
+
+priv const YELLOW: i64 = 0xf1c40f
+priv const GREEN: i64 = 0x2ecc71
+priv const BLUE: i64 = 3447003
+priv const MAIL_FOOTER: str = "Another task completed by the Sherpmail distribution system."
+priv const MAIL_ERROR: str = "❌ An unexpected error has occurred!"
+
+pub struct SimpleCommand { pub name: str, pub description: str }
+
+pub fn guild_simple_commands() -> Vec<SimpleCommand> {
+    [
+        SimpleCommand { name: "leaderboard", description: "Show the top 10 of the OnPhone leaderboard." },
+        SimpleCommand { name: "wosleaderboard", description: "Show the top 10 of the wall of shame leaderboard." },
+        SimpleCommand { name: "position", description: "Privately show your place on the OnPhone leaderboard." },
+        SimpleCommand { name: "wosposition", description: "Privately show your place on the wall of shame leaderboard." },
+    ]
+}
+
+pub fn global_commands() -> Vec<SimpleCommand> {
+    [
+        SimpleCommand { name: "bbq23", description: "Post the BBQ 23 group photo." },
+        SimpleCommand { name: "bbq24", description: "Post the BBQ 24 group photo." },
+        SimpleCommand { name: "bbq25", description: "Post the BBQ 25 group photo." },
+        SimpleCommand { name: "bbq26", description: "Post the BBQ 26 group photo." },
+        SimpleCommand { name: "beach", description: "Post the server beach image." },
+        SimpleCommand { name: "java", description: "Have you tried Kotlin?" },
+        SimpleCommand { name: "sync", description: "Sync slash commands for this server." },
+        SimpleCommand { name: "8ball", description: "Ask the magic 8 ball." },
+        SimpleCommand { name: "snipe", description: "Show recently deleted messages." },
+    ]
+}
+
+pub fn SimpleCommand.command(x: SimpleCommand) -> bloodcord.Command<()> {
+    bloodcord.Command { name: x.name.clone(), description: x.description.clone(), options: bloodcord.no_options() }
+}
+
+pub const PASTA: bloodcord.Command<()> = bloodcord.Command {
+    name: "pasta",
+    description: "Send a random copypasta.",
+    options: bloodcord.no_options(),
+}
+
+pub const COURSE: bloodcord.Group = bloodcord.Group { name: "course", description: "…" }
+
+@derive(bloodcord.Options)
+pub struct CourseQuery { department: str, course: str }
+
+pub const PREREQ: bloodcord.Command<CourseQuery> = bloodcord.Command {
+    name: "prereq",
+    description: "Get prerequisites for a given course.",
+    options: CourseQuery.options(
+        department: .{ description: "The department code like CMPUT or MATH" },
+        course: .{ description: "The course code like 229 or 225 for CMPUT 229 or MATH 225" },
+    ),
+}
+
+pub const DESC: bloodcord.Command<CourseQuery> = bloodcord.Command {
+    name: "desc",
+    description: "Get the description for a given course.",
+    options: CourseQuery.options(
+        department: .{ description: "The department code like CMPUT or MATH" },
+        course: .{ description: "The course code like 229 or 225 for CMPUT 229 or MATH 225" },
+    ),
+}
+
+pub const KATTIS: bloodcord.Group = bloodcord.Group { name: "kattis", description: "…" }
+
+pub const KATTIS_BOOK: bloodcord.Command<()> = bloodcord.Command {
+    name: "book",
+    description: "Get the url to a random google sheets document idk.",
+    options: bloodcord.no_options(),
+}
+
+@derive(Copy, bloodcord.Options)
+pub struct ProblemQuery { difficulty: i64 }
+
+pub fn kattis_problem() -> bloodcord.Command<ProblemQuery> {
+    let options = ProblemQuery.options(difficulty: .{ description: "Prolem difficulty" })
+    let levels = ["easy", "medium", "hard", "any"]
+    options.items[0].choices = [difficulty_choice(levels[i], i) for i in 0..levels.len()]
+    bloodcord.Command { name: "problem", description: "Get a random kattis problem based on the chosen difficulty.", options }
+}
+
+priv fn difficulty_choice(name: str, value: u64) -> bloodcord.ApplicationCommandOptionChoice {
+    bloodcord.ApplicationCommandOptionChoice { name: name.clone(), value: .Integer(value.to_i64()) }
+}
+
+@derive(bloodcord.Options)
+pub struct CategoryQuery { category: str }
+
+pub const KATTIS_CATEGORY: bloodcord.Command<CategoryQuery> = bloodcord.Command {
+    name: "by-category",
+    description: "Get a random kattis problem based on the chosen category.",
+    options: CategoryQuery.options(category: .{ description: "Prolem category like dp, graph etc" }),
+}
+
+pub const KATTIS_RANK: bloodcord.Command<()> = bloodcord.Command {
+    name: "rank",
+    description: "Get the url to the kattis ranklist",
+    options: bloodcord.no_options(),
+}
+
+pub const KATTIS_CONTESTS: bloodcord.Command<()> = bloodcord.Command {
+    name: "contests",
+    description: "Get a list of kattis contests",
+    options: bloodcord.no_options(),
+}
+
+@derive(bloodcord.Options)
+pub struct Mail { msg: str }
+
+pub const SHERPMAIL: bloodcord.Command<Mail> = bloodcord.Command {
+    name: "sherpmail",
+    description: "Leave a message directly to Sherp's DMs",
+    options: Mail.options(msg: .{ description: "The message you would like to leave for Sherp (be respectful)" }),
+}
+
+@derive(bloodcord.Options)
+pub struct Couple { first_user: bloodcord.User, second_user: bloodcord.User }
+
+pub const SHIP: bloodcord.Command<Couple> = bloodcord.Command {
+    name: "ship",
+    description: "Calculates the compatibility between two people",
+    options: Couple.options(first_user: .{ description: "…" }, second_user: .{ description: "…" }),
+}
+
+pub fn send_photo(mut request: Request, photo: Photo) needs { bloodcord.Rest, std.sys.Fs, std.Log } fails { bloodcord.ApiError } {
+    let files: Vec<bloodcord.Upload> = []
+    if photo.file != "" {
+        let path = "attachments/${photo.file}"
+        let data = try { std.sys.Fs.read(path)? } catch { err => return std.Log.error("couldn't read $path: $err") }
+        files.push(bloodcord.Upload { filename: photo.file.clone(), data })
+    }
+    let embed = bloodcord.Embed {
+        title: photo.title.clone(),
+        description: photo.description.clone(),
+        color: .Some(BLUE),
+        image: embed_image(.Some(photo.image.clone())),
+    }
+    request.send(bloodcord.MessageCreate { embeds: [embed] }, files)?
+}
+
+pub fn ship(command: bloodcord.SlashCommand<Couple>, data: Data) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let first = command.options.first_user
+    let second = command.options.second_user
+    if first.id == second.id { return command.interaction.reply_privately("No narcissism allowed.")? }
+    let compatibility = (first.id.value % 101 + second.id.value % 101) % 101
+    let slogan = data.slogan(compatibility)
+    let embed = bloodcord.Embed {
+        title: "${resolved_name(command.interaction, first)} and ${resolved_name(command.interaction, second)} are $compatibility% compatible!",
+        description: slogan.message,
+        thumbnail: embed_image(.Some(slogan.image)),
+    }
+    command.interaction.respond(bloodcord.MessageCreate { embeds: [embed] })?
+}
+
+priv fn resolved_name(interaction: bloodcord.Interaction, user: bloodcord.User) -> str {
+    let nick: Option<str> = .None
+    if interaction.data is .ApplicationCommand(data) && data.resolved.members.get_view("${user.id}") is .Some(member) { nick = member.nick.clone() }
+    display_name(user, nick)
+}
+
+priv fn mail_embed(title: str, message: str, footer: str, color: i64) -> bloodcord.Embed {
+    bloodcord.Embed {
+        title: title.clone(),
+        description: message.clone(),
+        color: .Some(color),
+        footer: .Some(bloodcord.EmbedFooter { text: footer.clone() }),
+    }
+}
+
+priv fn user_tag(user: bloodcord.User) -> str {
+    if user.discriminator == "0" || user.discriminator == "" { user.username.clone() } else { "${user.username}#${user.discriminator}" }
+}
+
+pub fn send_sherpmail(command: bloodcord.SlashCommand<Mail>) needs { bloodcord.Rest, std.Log } fails { bloodcord.ApiError } {
+    let .Some(user) = command.interaction.sender() else { return }
+    let request = Request.from_interaction(command.interaction)
+    request.defer_reply()?
+    let footer = "From: ${user_tag(user)} | UID: ${user.id}"
+    let incoming = mail_embed("📬 You've got mail! **@${user.username}** sent you the following:", command.options.msg, footer, YELLOW)
+    try { send_dm(SHERP, bloodcord.MessageCreate { embeds: [incoming] })? } catch {
+        err => {
+            std.Log.error("couldn't deliver sherpmail: $err")
+            return request.reply(MAIL_ERROR)?
+        },
+    }
+    let receipt = mail_embed("📫 Outgoing! The following message has been mailed to Sherp:", command.options.msg, footer, GREEN)
+    request.send(bloodcord.MessageCreate { embeds: [receipt] })?
+}
+
+pub fn forward_sherp_reply(message: bloodcord.Message) needs { bloodcord.Rest, std.Log } fails { bloodcord.ApiError } {
+    let receipt = bloodcord.MessageCreate {
+        message_reference: .Some(reply_to(message)),
+        allowed_mentions: .Some(bloodcord.AllowedMentions {}),
+    }
+    try {
+        let incoming = mail_embed("📬 You've got mail! This is what Sherp said:", message.content, MAIL_FOOTER, YELLOW)
+        let _ = bloodcord.create_message(SHERP_REPLIES, bloodcord.MessageCreate { embeds: [incoming] })?
+        receipt.embeds = [mail_embed("📫 Outgoing! The following reply was sent:", message.content, MAIL_FOOTER, GREEN)]
+    } catch {
+        err => {
+            std.Log.error("couldn't forward Sherp's reply: $err")
+            receipt.content = MAIL_ERROR
+        },
+    }
+    let _ = bloodcord.create_message(message.channel_id, receipt)?
+}
+
+priv fn help_reply(name: str, has_more_words: bool, leaderboards_available: bool) -> str {
+    let details = if name == "help" {
+        "?help\n\nShows this message\n\nArguments:\n  command No description given\n"
+    } else if is_leaderboard(name) && find_simple(guild_simple_commands(), name) is .Some(command) && leaderboards_available {
+        "?$name\n\n${command.description}\n\n"
+    } else if find_simple(global_commands(), name) is .Some(command) {
+        "${command.description}\n\n?$name\n\n"
+    } else {
+        return "No command called \"${escape_mentions(name)}\" found."
+    }
+    if has_more_words { "Command \"$name\" has no subcommands." } else { "```\n$details```" }
+}
+
+priv fn find_simple(commands: Vec<SimpleCommand>, name: str) -> Option<SimpleCommand> {
+    for command in commands { if command.name == name { return .Some(command.clone()) } }
+    .None
+}
+
+priv fn escape_mentions(text: str) -> str {
+    text.replace("@everyone", "@\u{200b}everyone").replace("@here", "@\u{200b}here").replace("<@", "<@\u{200b}")
+}
