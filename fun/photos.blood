@@ -13,7 +13,7 @@ pub struct Photo {
 @derive(std.Json)
 pub struct Photos { pub bbq23: Photo, pub bbq24: Photo, pub bbq25: Photo, pub bbq26: Photo, pub beach: Photo, pub java: Photo }
 
-pub fn Photos.load() -> Photos needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { read_json<Photos>("ports/shared/photos.json")? }
+pub fn Photos.load() -> Photos needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { read_json<Photos>("data/photos.json")? }
 
 pub fn add_photos(mut on: SharedCommands, photos: Photos) needs { bloodcord.Rest, std.sys.Fs, std.Log } fails { bloodcord.ApiError } {
     on.route(SharedCommand { name: "bbq23", description: "Post the BBQ 23 group photo." }) { mut request => send_photo(mut request, photos.bbq23)? }

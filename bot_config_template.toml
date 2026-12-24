@@ -1,5 +1,4 @@
-# The actual file used for config should be named "bot_config.toml" and should be
-# placed in the same directory as bot.py. (Eg. this file is in the correct location.)
+# Copy this file to "bot_config.toml" in the same directory.
 
 # General information required for the bot to function are filled under this header.
 
@@ -7,12 +6,10 @@
 guild_ids=[] # list of server IDs that the bot is a part of
 
 
-# Configuration style to be followed is one top-level table per cog being configured.
+[snipe]
+timer=10     # Seconds a deleted message can be sniped for.
 
-[snipe]      # This lets us know that the following configuration is for the snipe cog
-timer=10
-
-[starboard]  # Similarly this is for the starboard cog.
+[starboard]
 channel=1139734225390669875         # The channel ID where the bot should post the starboard
                                     # messages.
 onphone_emoji="<:OnP:1139749947357544500>"  # The string representation of the OnPhone emoji.
@@ -20,10 +17,6 @@ onphone_threshold=3                         # OnPhone reactions needed to post t
 other_threshold=5                           # Other emoji reactions needed to post to starboard.
 excluded_emojis=["<:ban:939740396286791741>"]   # Emojis that can never post to the starboard
                                                 # (e.g. emojis reserved for other boards).
-
-[faq]
-gsheet_url = "https://docs.google.com/spreadsheets/d/15vOVv21KZETGxBEBY46H-l5C0WFjLaBUg1xUzFvSk6I/edit#gid=0" # replace this url with your gsheet url
-admin_role_name = "mod" # add the name of the role that provides users with elevated permissions to add/delete/modify FAQs
 
 [wallofshame]
 channel=1519463378903629824                 # The channel ID where the bot should post the

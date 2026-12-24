@@ -1,17 +1,29 @@
 # syntax=docker/dockerfile:1.7
-FROM python:3.13-slim
+FROM debian:trixie-slim AS build
 
-ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
-    UV_PYTHON_DOWNLOADS=never
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates clang curl git libc6-dev lld \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL -o /tmp/install.sh https://raw.githubusercontent.com/anomalyco/blood/0d07ddcf89721ce27cff19f8a346029fc0f28937/tools/install/install.sh \
+    && sh /tmp/install.sh --version 0.0.22
+ENV PATH="/root/.blood/bin:${PATH}"
+
+WORKDIR /src
+COPY sqlite/fetch.sh sqlite/
+RUN ./sqlite/fetch.sh
+COPY . .
+RUN blood pkg fetch && blood build sherp.main --opt 3 --lto full -o bin/sherp
+
+FROM debian:trixie-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY data data
+COPY attachments attachments
+COPY --from=build /src/bin/sherp /usr/local/bin/sherp
 
-COPY --from=ghcr.io/astral-sh/uv:0.9.28 /uv /uvx /bin/
-COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --locked --no-dev --no-install-project
-
-COPY . .
-
-CMD ["uv", "run", "--no-sync", "python", "bot.py"]
+CMD ["sherp"]
