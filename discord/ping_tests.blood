@@ -14,24 +14,38 @@ priv layer SteppingClock: std.sys.Clock {
     fn sleep(_d: std.time.Duration) { () }
 }
 
-priv fn ping_calls(request: Request) -> Vec<Call> fails { bloodcord.ApiError } {
+priv fn ping_calls(request: Request) -> Vec<Call> needs { std.sys.Fs } fails { bloodcord.ApiError } {
     let calls = std.sync.Channel.new<Call>(0)
     defer std.sync.Channel.release(move calls)
     let replies = no_replies()
-    replies.insert("Method.Post /channels/2/messages", message_json(31, "Pong!"))
-    replies.insert("Method.Patch /channels/2/messages/31", message_json(31, ""))
-    replies.insert("Method.Patch /webhooks/9/t/messages/@original", message_json(31, ""))
-    provide { SteppingClock, FakeDiscord(calls, replies) } { answer_ping(request)? }
+    for path in ["/channels/2/messages", "/webhooks/9/t"] { replies.insert("Method.Post $path", message_json(31, "")) }
+    provide { SteppingClock, FakeDiscord(calls, replies) } {
+        let asked = request.clone()
+        answer_ping(mut asked, 0)?
+    }
     drained(calls)
 }
 
-test "ping answers, then shows how long the answer took" {
-    let edited = r#"{"content":"Pong! **84 ms**"}"#
-    let from_message = ping_calls(Request.from_message(std.json.decode<bloodcord.MessageCreateEvent>(message_json(20, "?ping"))?))?
-    assert [call.path.clone() for call in from_message] == ["/channels/2/messages", "/channels/2/messages/31"]
-    assert from_message[0].body.contains("Pong!") && from_message[1].body == edited
+test "ping times one call to Discord and sends its stats once" {
+    provide { std.sys.SystemFs } {
+        let from_message = ping_calls(Request.from_message(std.json.decode<bloodcord.MessageCreateEvent>(message_json(20, "?ping"))?))?
+        assert [call.path.clone() for call in from_message] == ["/channels/2/typing", "/channels/2/messages"]
+        let from_slash = ping_calls(Request.from_interaction(bloodcord.Interaction.from_json_str(slash(r#"{"id":"1","name":"ping","type":1}"#))?))?
+        assert from_slash.len() == 2 && from_slash[0].path == "/interactions/1/t/callback" && from_slash[1].path.starts_with("/webhooks/9/t")
+        for calls in [from_message, from_slash] {
+            assert !calls[0].body.contains("Response")
+            assert calls[1].body.contains("**Response:** 84 ms\\n**Uptime:** 0s\\n**Memory:** ")
+        }
+    }
+}
 
-    let from_slash = ping_calls(Request.from_interaction(bloodcord.Interaction.from_json_str(slash(r#"{"id":"1","name":"ping","type":1}"#))?))?
-    assert [call.path.clone() for call in from_slash] == ["/interactions/1/t/callback", "/webhooks/9/t/messages/@original"]
-    assert from_slash[0].body == r#"{"type":4,"data":{"content":"Pong!"}}"# && from_slash[1].body == edited
+test "ping shows uptime in the two or three largest units" {
+    for (seconds, uptime) in [(9u64, "9s"), (125, "2m 5s"), (7384, "2h 3m"), (183900, "2d 3h 5m")] {
+        assert stats_text(400000, seconds * 1000000000, .Some(13032)) == "**Response:** 0 ms\n**Uptime:** $uptime\n**Memory:** 13 MiB"
+    }
+}
+
+test "memory comes from the resident size line" {
+    assert resident_kib("Name:\tsherp\nVmHWM:\t   20000 kB\nVmRSS:\t   13032 kB\n") == .Some(13032)
+    assert resident_kib("") == .None
 }

@@ -2,7 +2,7 @@
   "guild": [
     {
       "name": "ping",
-      "description": "Show how fast Sherp responds.",
+      "description": "Show response time, uptime and memory.",
       "type": 1
     },
     {

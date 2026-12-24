@@ -4,7 +4,7 @@ pub fn main() fails {
     std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     provide { bloodcord.Host, sqlite.Native } {
-        let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
+        let sherp = Sherp { settings: Settings.load()?, content: Content.load()?, online_since: std.sys.Clock.now() }
         let config = bloodcord.Config { token: load_token()?, intents: [.GuildMembers, .MessageContent] }
         provide {
             bloodcord.Live(config), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,

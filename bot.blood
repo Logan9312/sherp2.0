@@ -6,7 +6,7 @@ pub fn Content.load() -> Content needs { std.sys.Fs } fails { std.sys.IoError, s
     Content { replies: Replies.load()?, kattis: Kattis.load()?, slogans: Slogans.load()?, photos: Photos.load()?, eight_ball: EightBall.load()? }
 }
 
-pub struct Sherp { pub settings: Settings, pub content: Content, pub published: Published = Published {} }
+pub struct Sherp { pub settings: Settings, pub content: Content, pub published: Published = Published {}, pub online_since: u64 = 0 }
 
 bundle SharedNeeds = { bloodcord.Rest, Leaderboards, Snipes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log }
 
@@ -15,7 +15,7 @@ priv fn Sherp.shared_commands(x: Sherp, mut on: SharedCommands) needs { SharedNe
     add_photos(mut on, x.content.photos)?
     add_eight_ball(mut on, x.content.eight_ball)?
     add_snipe(mut on)?
-    add_ping(mut on)?
+    add_ping(mut on, x.online_since)?
     add_sync(mut on, x.published, x.settings.guilds)?
 }
 
