@@ -1,3 +1,4 @@
 /rust/target/
 /bin/
-/blood/.blood/
+.blood/
+/blood/sqlite/sqlite3.[ch]

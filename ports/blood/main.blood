@@ -3,10 +3,10 @@ namespace sherp
 priv const SIGNAL_CHECK_NS: u64 = 200_000_000
 
 pub fn main() fails {
-    BenchError, MissingToken, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bsqlite.Error,
+    BenchError, MissingToken, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, sqlite.Error,
     bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
-    provide { bloodcord.Host } {
+    provide { bloodcord.Host, sqlite.Native } {
         let arguments = std.os.args()
         if arguments.len() > 0 && arguments[0] == "--bench" { benchmark(arguments.slice(1, arguments.len()))? } else { start()? }
     }
@@ -30,7 +30,7 @@ pub fn env_file_value(file: str, name: str) -> str {
 @derive(Copy)
 pub struct MissingToken {}
 
-priv fn start() needs { bloodcord.Host } fails {
+priv fn start() needs { bloodcord.Host, sqlite.Native } fails {
     std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, MissingToken, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     let settings = Settings.load()?
@@ -39,7 +39,7 @@ priv fn start() needs { bloodcord.Host } fails {
     let token = read_env("BOT_TOKEN")
     if token == "" { fail MissingToken {} }
     let config = bloodcord.Config { token, intents: [.GuildMembers, .MessageContent] }
-    let opened = try { Option<std.sync.Shared<std.sync.Mutex<bsqlite.Database>>>.Some(open_database(settings.database, scripts)?) } catch {
+    let opened = try { Option<std.sync.Shared<std.sync.Mutex<sqlite.Database>>>.Some(open_database(settings.database, scripts)?) } catch {
         err => {
             std.Log.error("couldn't open the board database: $err")
             .None

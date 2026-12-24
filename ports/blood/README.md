@@ -4,7 +4,7 @@ Built on [Bloodcord](https://github.com/Logan9312/Bloodcord). Run from the
 repository root with Blood 0.0.20 and Clang 16 or later.
 
 ```sh
-(cd ports/blood && blood pkg fetch && blood build sherp.main -o ../bin/sherp-blood)
+(cd ports/blood && ./sqlite/fetch.sh && blood pkg fetch && blood build sherp.main -o ../bin/sherp-blood)
 ./ports/bin/sherp-blood
 ```
 
@@ -29,6 +29,6 @@ uv run python -m benchmarks.memory
 The benchmark runner checks replies, ranks, registrations and SQLite state.
 Both runners write their samples under `benchmarks/`.
 
-The database is Blood's own `bsqlite`. It updates and deletes by row ID much
-faster than by any other column, so the scripts in `ports/shared` pair each
-`SELECT rowid` with a statement that runs once for every row it finds.
+`ports/blood/sqlite` is a small wrapper around the regular C SQLite library.
+`fetch.sh` downloads the SQLite 3.55.0 source and checks its hash, and the build
+compiles it into the bot.

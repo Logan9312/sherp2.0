@@ -150,7 +150,7 @@ test "a deleted message can be sniped, but a purged one can't" {
 }
 
 test "enough reactions post to the board, and deleting the message removes the post" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null } {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks, std.Log.Null } {
         let scripts = Scripts.load("../shared")?
         let database = open_database(":memory:", scripts)?
         defer close_database(move database)
@@ -233,7 +233,7 @@ test "only the newest 1000 messages stay cached" {
 }
 
 test "a member the bot can't DM is told about the slash command" {
-    provide { std.sys.SystemFs, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.Log.Null } {
+    provide { std.sys.SystemFs, sqlite.Native, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.Log.Null } {
         let scripts = Scripts.load("../shared")?
         let database = open_database(":memory:", scripts)?
         defer close_database(move database)

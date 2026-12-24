@@ -100,7 +100,7 @@ priv fn drop_post(board: Board, message: bloodcord.MessageId, mut unsaved: Map<s
     log_store_error(try Store.delete_post(board.key, message))
 }
 
-priv fn log_store_error(result: Result<(), bsqlite.Error>) needs { std.Log } {
+priv fn log_store_error(result: Result<(), sqlite.Error>) needs { std.Log } {
     if result is .Err(err) { std.Log.error("board database: $err") }
 }
 

@@ -57,8 +57,8 @@ priv fn offline_commands(settings: Settings, data: Data) -> Published
     }
 }
 
-pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host } fails {
-    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bsqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
+pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host, sqlite.Native } fails {
+    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     if arguments.len() != 3 { fail BenchError.Usage }
     let iterations = std.num.parse_u64(arguments[1]) ?? fail BenchError.Usage
@@ -98,13 +98,13 @@ pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host } fails {
     }
 }
 
-priv fn print_timing(started: u64, check: u64) needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn print_timing(started: u64, check: u64) needs { sqlite.Native, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let elapsed_ns = std.perf.now_ns() - started
-    print_json(Timing { elapsed_ns, check, sqlite: "bsqlite 0.0.20", rss_kib: memory_kib() })?
+    print_json(Timing { elapsed_ns, check, sqlite: sqlite.version(), rss_kib: memory_kib() })?
 }
 
-priv fn measure_startup(path: str) needs { bloodcord.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bsqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
+priv fn measure_startup(path: str) needs { bloodcord.Host, sqlite.Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
     let settings = Settings.load()?
     let data = Data.load()?
     let database = open_database(path, Scripts.load(SHARED_FILES)?)?
@@ -132,8 +132,8 @@ priv fn verify_replies() needs { bloodcord.Host }
     })?
 }
 
-priv fn measure_board(iterations: u64, path: str) needs { bloodcord.Host }
-    fails { BenchError, std.sys.IoError, std.Malformed, std.json.Bad, bsqlite.Error } {
+priv fn measure_board(iterations: u64, path: str) needs { bloodcord.Host, sqlite.Native }
+    fails { BenchError, std.sys.IoError, std.Malformed, std.json.Bad, sqlite.Error } {
     let work = load_workload()?
     let scripts = Scripts.load(SHARED_FILES)?
     let database = open_database(path, scripts)?
@@ -146,7 +146,7 @@ priv fn measure_board(iterations: u64, path: str) needs { bloodcord.Host }
     }
 }
 
-priv fn board_step(step: Step, i: u64) -> u64 needs { Store } fails { BenchError, bsqlite.Error } {
+priv fn board_step(step: Step, i: u64) -> u64 needs { Store } fails { BenchError, sqlite.Error } {
     let board = if i % 2 == 1 { "ban" } else { "onphone" }
     let guild = bloodcord.GuildId { value: if i % 2 == 1 { 43 } else { 42 } }
     let message = bloodcord.MessageId { value: 1000 + i * 4 + step.message }

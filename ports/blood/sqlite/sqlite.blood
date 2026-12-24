@@ -1,0 +1,136 @@
+namespace sqlite
+
+pub shareable extern service Native {
+    priv fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2";
+    priv fn close(db: u64) -> i32 = "sqlite3_close_v2";
+    priv fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
+    priv fn error_message(db: u64) -> std.ffi.CStr = "sqlite3_errmsg";
+    priv fn library_version() -> std.ffi.CStr = "sqlite3_libversion";
+    priv fn prepare(db: u64, sql: std.ffi.CStr, bytes: i32, flags: u32, mut statement: u64, tail: u64) -> i32 = "sqlite3_prepare_v3";
+    priv fn finalize(statement: u64) -> i32 = "sqlite3_finalize";
+    priv fn reset(statement: u64) -> i32 = "sqlite3_reset";
+    priv fn step(statement: u64) -> i32 = "sqlite3_step";
+    priv fn bind_null(statement: u64, index: i32) -> i32 = "sqlite3_bind_null";
+    priv fn bind_integer(statement: u64, index: i32, value: i64) -> i32 = "sqlite3_bind_int64";
+    priv fn bind_text(statement: u64, index: i32, text: [u8], copies: u64, encoding: u8) -> i32 = "sqlite3_bind_text64";
+    priv fn column_count(statement: u64) -> i32 = "sqlite3_column_count";
+    priv fn column_type(statement: u64, column: i32) -> i32 = "sqlite3_column_type";
+    priv fn column_integer(statement: u64, column: i32) -> i64 = "sqlite3_column_int64";
+    priv fn column_text(statement: u64, column: i32) -> Option<std.ffi.CStr> = "sqlite3_column_text";
+}
+
+priv const OK: i32 = 0
+priv const ROW: i32 = 100
+priv const DONE: i32 = 101
+priv const READ_WRITE_CREATE: i32 = 6
+priv const PERSISTENT: u32 = 1
+priv const COPY_TEXT: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const UTF8: u8 = 1
+priv const INTEGER_COLUMN: i32 = 1
+priv const TEXT_COLUMN: i32 = 3
+priv const BUSY_TIMEOUT_MS: i32 = 5000
+
+@derive(Eq, std.Show)
+pub struct Error { pub code: i32, pub message: str }
+
+@derive(Eq, std.Show)
+pub enum Value { Null, Integer { value: i64 }, Text { value: str } }
+
+pub fn Value.integer(x: Value) -> Option<i64> {
+    match x { .Integer(value) => .Some(value), _ => .None }
+}
+
+pub fn Value.text(x: Value) -> Option<str> {
+    match x { .Text(value) => .Some(value.clone()), _ => .None }
+}
+
+pub linear struct Database { priv handle: u64, priv statements: Map<str, u64> }
+
+pub fn version() -> str needs { Native } { Native.library_version().to_str() ?? "" }
+
+pub fn Database.open(path: str) -> Database needs { Native } fails { Error } {
+    let handle: u64 = 0
+    let code = with_c_string(path) { text => Native.open(text, mut handle, READ_WRITE_CREATE, 0) }?
+    if code != OK {
+        let error = last_error(handle, code)
+        let _ = Native.close(handle)
+        fail error
+    }
+    let _ = Native.busy_timeout(handle, BUSY_TIMEOUT_MS)
+    Database { handle, statements: Map.new<str, u64>() }
+}
+
+pub fn Database.close(move db: Database) needs { Native } {
+    let Database { handle, statements } = move db
+    for statement in statements.values() { let _ = Native.finalize(statement) }
+    let _ = Native.close(handle)
+}
+
+pub fn Database.query(mut db: Database, sql: str, values: [Value]) -> Vec<Vec<Value>> needs { Native } fails { Error } {
+    let statement = db.prepared(sql)?
+    defer { let _ = Native.reset(statement) }
+    for i in 0..values.len() { db.check(bind(statement, i.to_i32() + 1, values[i]))? }
+    let rows: Vec<Vec<Value>> = []
+    while true {
+        match Native.step(statement) {
+            ROW => rows.push(read_row(statement)),
+            DONE => break,
+            code => fail last_error(db.handle, code),
+        }
+    }
+    rows
+}
+
+pub fn Database.run(mut db: Database, sql: str, values: [Value]) needs { Native } fails { Error } { let _ = db.query(sql, values)? }
+
+pub fn Database.transaction(mut db: Database, work: |mut Database| -> () fails E) needs { Native } fails { Error, E } {
+    db.run("BEGIN IMMEDIATE", [])?
+    let committed = false
+    defer { if !committed { let _ = try db.run("ROLLBACK", []) } }
+    work(mut db)?
+    db.run("COMMIT", [])?
+    committed = true
+}
+
+priv fn Database.check(db: Database, code: i32) needs { Native } fails { Error } { if code != OK { fail last_error(db.handle, code) } }
+
+priv fn Database.prepared(mut db: Database, sql: str) -> u64 needs { Native } fails { Error } {
+    if db.statements.get_cloned(sql) is .Some(statement) { return statement }
+    let statement: u64 = 0
+    let handle = db.handle
+    db.check(with_c_string(sql) { text => Native.prepare(handle, text, -1, PERSISTENT, mut statement, 0) }?)?
+    db.statements.insert(sql.clone(), statement)
+    statement
+}
+
+priv fn with_c_string(text: str, use: |std.ffi.CStr| -> i32) -> i32 fails { Error } {
+    provide { std.mem.Arena } {
+        let c_text = try { std.ffi.CStr.from_str(text)? } catch { _ => fail Error { code: 1, message: "text contains a NUL byte" } }
+        use(c_text)
+    }
+}
+
+priv fn last_error(handle: u64, code: i32) -> Error needs { Native } { Error { code, message: Native.error_message(handle).to_str() ?? "unknown error" } }
+
+priv fn bind(statement: u64, index: i32, value: Value) -> i32 needs { Native } {
+    match value {
+        .Null => Native.bind_null(statement, index),
+        .Integer(number) => Native.bind_integer(statement, index, number),
+        .Text(text) => Native.bind_text(statement, index, std.bytes.of_str(text).view_of(), COPY_TEXT, UTF8),
+    }
+}
+
+priv fn read_row(statement: u64) -> Vec<Value> needs { Native } {
+    [read_column(statement, column) for column in 0..Native.column_count(statement)]
+}
+
+priv fn read_column(statement: u64, column: i32) -> Value needs { Native } {
+    match Native.column_type(statement, column) {
+        INTEGER_COLUMN => .Integer(Native.column_integer(statement, column)),
+        TEXT_COLUMN => match Native.column_text(statement, column) {
+            .Some(text) => .Text(text.to_str() ?? ""),
+            .None => .Null,
+        },
+        _ => .Null,
+    }
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "sqlite"
+    src: "."
+    caps: []
+    ffi: Ffi {
+        symbols: ["sqlite3_*"]
+        common: Link {
+            c_sources: ["sqlite3.c"]
+            c_flags: ["-O2", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DQS=0"]
+            libs: ["m"]
+        }
+    }
+}
