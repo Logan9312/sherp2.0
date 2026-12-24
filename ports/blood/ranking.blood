@@ -2,13 +2,14 @@ namespace sherp
 
 priv const INDEX_BITS: u64 = 24
 priv const POINTS_LIMIT: i64 = 1 << 39
+priv const MOST_SCORES: u64 = 1 << INDEX_BITS
 
 @derive(Copy, Eq, std.Show)
-pub struct Ranked { pub user: bloodcord.UserId, pub points: i64, pub rank: u64 }
+pub struct Ranked { pub user: bloodcord.UserId, pub points: Points, pub rank: u64 }
 
-pub fn rank_scores(scores: Vec<Score>, include: Option<bloodcord.UserId>) -> Vec<Ranked> {
+pub fn rank_scores(scores: Vec<Score>, include: Option<bloodcord.UserId>) -> Vec<Ranked> requires scores.len() < MOST_SCORES {
     let all = scores.clone()
-    if include is .Some(user) && !scores.any({ score => score.user == user }) { all.push(Score { user, points: 0 }) }
+    if include is .Some(user) && !scores.any({ score => score.user == user }) { all.push(Score { user, points: Points(0) }) }
     let order = highest_first(all)
     let ranked: Vec<Ranked> = Vec.with_capacity<Ranked>(all.len())
     let tie_start: u64 = 0

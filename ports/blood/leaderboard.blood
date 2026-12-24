@@ -8,14 +8,27 @@ priv fn escape_markdown(name: str) -> str {
     escaped
 }
 
+pub shareable service Leaderboards {
+    fn show(mut request: Request, board: Board, view: View) fails { bloodcord.ApiError };
+}
+
+pub layer SavedLeaderboards: Leaderboards needs { bloodcord.Rest, Scores, Cache, std.tasks.Tasks, std.Log } {
+    fn show(mut request: Request, board: Board, view: View) fails { bloodcord.ApiError } { show_leaderboard(mut request, board, view)? }
+}
+
+pub layer NoLeaderboards: Leaderboards needs { bloodcord.Rest } {
+    fn show(mut request: Request, _board: Board, _view: View) fails { bloodcord.ApiError } { refuse_leaderboard(mut request)? }
+}
+
+priv fn refuse_leaderboard(mut request: Request) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let reason = if request.guild() is .None { "Leaderboards only work in a server." } else { "The leaderboard is unavailable." }
+    request.send_privately(bloodcord.MessageCreate { content: reason })?
+}
+
 pub fn show_leaderboard(mut request: Request, board: Board, view: View)
-    needs { bloodcord.Rest, Store, Cache, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
-    let .Some(guild) = request.guild() else {
-        return request.send_privately(bloodcord.MessageCreate { content: "Leaderboards only work in a server." })?
-    }
-    let .Some(found) = load_scores(board, guild) else {
-        return request.send_privately(bloodcord.MessageCreate { content: "The leaderboard is unavailable." })?
-    }
+    needs { bloodcord.Rest, Scores, Cache, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
+    let .Some(guild) = request.guild() else { return refuse_leaderboard(mut request)? }
+    let .Some(found) = load_scores(board, guild) else { return refuse_leaderboard(mut request)? }
     let .Some(user) = request.user() else { return }
     match view {
         .Top => request.send(bloodcord.MessageCreate { embeds: [top_embed(board, guild, found)] })?,
@@ -26,9 +39,8 @@ pub fn show_leaderboard(mut request: Request, board: Board, view: View)
     }
 }
 
-priv fn load_scores(board: Board, guild: bloodcord.GuildId) -> Option<Vec<Score>> needs { Store, std.Log } {
-    if !Store.available() { return .None }
-    try { .Some(Store.scores(board.kind, guild)?) } catch {
+priv fn load_scores(board: Board, guild: bloodcord.GuildId) -> Option<Vec<Score>> needs { Scores, std.Log } {
+    try { .Some(Scores.scores(board.kind, guild)?) } catch {
         err => {
             std.Log.error("couldn't read the leaderboard: $err")
             .None

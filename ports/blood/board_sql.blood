@@ -1,0 +1,133 @@
+namespace sherp
+
+pub const SCHEMA: Script<()> = Script<()> {
+    statements: [
+r#"CREATE TABLE IF NOT EXISTS scores (
+    board TEXT NOT NULL,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (board, guild_id, user_id)
+)"#,
+r#"CREATE TABLE IF NOT EXISTS messages (
+    board TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    author_id INTEGER,
+    boarded INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (board, message_id)
+)"#,
+r#"CREATE TABLE IF NOT EXISTS reactions (
+    board TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    backer INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (board, message_id, user_id)
+)"#,
+r#"CREATE TABLE IF NOT EXISTS board_posts (
+    board TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    post_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    emoji TEXT NOT NULL,
+    PRIMARY KEY (board, message_id)
+)"#,
+    ],
+}
+
+pub const ADD_REACTION: Script<NewReaction> = Script<NewReaction> {
+    statements: [
+r#"INSERT OR IGNORE INTO messages (board, message_id, guild_id, author_id)
+VALUES (?1, ?2, ?3, ?4)"#,
+r#"INSERT INTO scores (board, guild_id, user_id, score)
+SELECT m.board, m.guild_id, ?5, -1
+FROM messages m LEFT JOIN reactions r
+    ON r.board = m.board AND r.message_id = m.message_id AND r.user_id = ?5
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 0 AND r.user_id IS NULL
+UNION ALL
+SELECT m.board, m.guild_id, m.author_id, 1
+FROM messages m LEFT JOIN reactions r
+    ON r.board = m.board AND r.message_id = m.message_id AND r.user_id = ?5
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 1
+    AND m.author_id IS NOT NULL AND COALESCE(r.active, 0) = 0
+ON CONFLICT (board, guild_id, user_id) DO UPDATE SET score = score + excluded.score"#,
+r#"INSERT INTO reactions (board, message_id, user_id)
+VALUES (?1, ?2, ?5)
+ON CONFLICT (board, message_id, user_id) DO UPDATE SET active = 1 WHERE active = 0"#,
+    ],
+}
+
+pub const REMOVE_REACTIONS: Script<RemovedReactions> = Script<RemovedReactions> {
+    statements: [
+r#"INSERT INTO scores (board, guild_id, user_id, score)
+SELECT m.board, m.guild_id, r.user_id, 1
+FROM messages m JOIN reactions r USING (board, message_id)
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 0
+    AND r.active = 1 AND r.backer = 0 AND (?3 IS NULL OR r.user_id = ?3)
+UNION ALL
+SELECT m.board, m.guild_id, m.author_id, -COUNT(*)
+FROM messages m JOIN reactions r USING (board, message_id)
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 1 AND m.author_id IS NOT NULL
+    AND r.active = 1 AND (?3 IS NULL OR r.user_id = ?3)
+GROUP BY m.board, m.guild_id, m.author_id
+ON CONFLICT (board, guild_id, user_id) DO UPDATE SET score = score + excluded.score"#,
+r#"UPDATE reactions SET active = 0
+WHERE board = ?1 AND message_id = ?2 AND active = 1 AND backer = 1
+    AND (?3 IS NULL OR user_id = ?3)
+    AND EXISTS (SELECT 1 FROM messages WHERE board = ?1 AND message_id = ?2)"#,
+r#"DELETE FROM reactions
+WHERE board = ?1 AND message_id = ?2 AND active = 1 AND backer = 0
+    AND (?3 IS NULL OR user_id = ?3)
+    AND EXISTS (SELECT 1 FROM messages WHERE board = ?1 AND message_id = ?2)"#,
+    ],
+}
+
+pub const MARK_BOARDED: Script<Posting> = Script<Posting> {
+    statements: [
+r#"INSERT OR IGNORE INTO messages (board, message_id, guild_id, author_id)
+VALUES (?1, ?2, ?3, ?4)"#,
+r#"INSERT INTO scores (board, guild_id, user_id, score)
+SELECT m.board, m.guild_id, r.user_id, 2
+FROM messages m JOIN reactions r USING (board, message_id)
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 0 AND r.active = 1
+UNION ALL
+SELECT m.board, m.guild_id, m.author_id, COUNT(r.user_id)
+FROM messages m LEFT JOIN reactions r
+    ON r.board = m.board AND r.message_id = m.message_id AND r.active = 1
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 0 AND m.author_id IS NOT NULL
+GROUP BY m.board, m.guild_id, m.author_id
+ON CONFLICT (board, guild_id, user_id) DO UPDATE SET score = score + excluded.score"#,
+r#"UPDATE reactions SET backer = 1
+WHERE board = ?1 AND message_id = ?2 AND active = 1
+    AND EXISTS (SELECT 1 FROM messages WHERE board = ?1 AND message_id = ?2 AND boarded = 0)"#,
+r#"UPDATE messages SET boarded = 1 WHERE board = ?1 AND message_id = ?2 AND boarded = 0"#,
+    ],
+}
+
+pub const FORGET_PENDING: Script<MessageKey> = Script<MessageKey> {
+    statements: [
+r#"INSERT INTO scores (board, guild_id, user_id, score)
+SELECT m.board, m.guild_id, r.user_id, 1
+FROM messages m JOIN reactions r USING (board, message_id)
+WHERE m.board = ?1 AND m.message_id = ?2 AND m.boarded = 0
+ON CONFLICT (board, guild_id, user_id) DO UPDATE SET score = score + excluded.score"#,
+r#"DELETE FROM reactions WHERE board = ?1 AND message_id = ?2
+    AND EXISTS (SELECT 1 FROM messages WHERE board = ?1 AND message_id = ?2 AND boarded = 0)"#,
+r#"DELETE FROM messages WHERE board = ?1 AND message_id = ?2 AND boarded = 0"#,
+    ],
+}
+
+pub const SAVE_POST: Script<SavedPost> = Script<SavedPost> {
+    statements: ["INSERT OR REPLACE INTO board_posts (board, message_id, post_id, channel_id, emoji) VALUES (?1, ?2, ?3, ?4, ?5)"],
+}
+
+pub const DELETE_POST: Script<MessageKey> = Script<MessageKey> { statements: ["DELETE FROM board_posts WHERE board = ?1 AND message_id = ?2"] }
+
+pub const READ_POST: Query<MessageKey, Post> = Query<MessageKey, Post> {
+    sql: "SELECT post_id, channel_id, emoji FROM board_posts WHERE board = ?1 AND message_id = ?2",
+}
+
+pub const READ_SCORES: Query<ServerBoard, Score> = Query<ServerBoard, Score> {
+    sql: "SELECT user_id, score FROM scores WHERE board = ?1 AND guild_id = ?2 ORDER BY score DESC, user_id ASC",
+}

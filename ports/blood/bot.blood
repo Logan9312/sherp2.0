@@ -5,13 +5,13 @@ pub struct Published {
     pub global: Vec<bloodcord.ApplicationCommandCreate> = [],
 }
 
-pub struct Sherp { pub settings: Settings, pub data: Data, pub published: Published = Published {} }
+pub struct Sherp { pub settings: Settings, pub data: Data, pub has_leaderboards: bool, pub published: Published = Published {} }
 
-pub fn sort_commands(definitions: Vec<bloodcord.ApplicationCommandCreate>, leaderboards_available: bool) -> Published {
+pub fn sort_commands(definitions: Vec<bloodcord.ApplicationCommandCreate>, has_leaderboards: bool) -> Published {
     let published = Published {}
     for command in definitions {
         match SharedCommand.named(command.name) {
-            .Some(.Leaderboard { .. }) => if leaderboards_available { published.guild.push(command.clone()) },
+            .Some(.Leaderboard { .. }) => if has_leaderboards { published.guild.push(command.clone()) },
             .Some(_) => published.global.push(command.clone()),
             .None => published.guild.push(command.clone()),
         }
@@ -50,9 +50,9 @@ priv fn sync(mut request: Request, sherp: Sherp) needs { bloodcord.Rest, Cache }
 }
 
 priv fn run_shared(mut request: Request, command: SharedCommand, sherp: Sherp)
-    needs { bloodcord.Rest, Store, Cache, Snipes, std.sys.Fs, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
+    needs { bloodcord.Rest, Leaderboards, Cache, Snipes, std.sys.Fs, std.sys.Random, std.Log } fails { bloodcord.ApiError } {
     match command {
-        .Leaderboard { board, view } => show_leaderboard(mut request, sherp.settings.board(board), view)?,
+        .Leaderboard { board, view } => Leaderboards.show(mut request, sherp.settings.board(board), view)?,
         .Photo(snapshot) => send_photo(mut request, sherp.data.photos.of(snapshot))?,
         .Sync => sync(mut request, sherp)?,
         .EightBall => request.reply(choose(sherp.data.answers))?,
@@ -61,7 +61,7 @@ priv fn run_shared(mut request: Request, command: SharedCommand, sherp: Sherp)
 }
 
 priv fn answer_message(event: bloodcord.MessageCreateEvent, sherp: Sherp)
-    needs { bloodcord.Rest, Store, Cache, Snipes, std.sys.Fs, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
+    needs { bloodcord.Rest, Leaderboards, Cache, Snipes, std.sys.Fs, std.sys.Random, std.Log } fails { bloodcord.ApiError } {
     let message = event.message
     if message.author.bot == .Some(true) { return }
     let request = Request.from_message(event)
@@ -74,11 +74,11 @@ priv fn answer_message(event: bloodcord.MessageCreateEvent, sherp: Sherp)
     if name != "help" { return }
     let words = strip(message.content[5..])
     let topic = first_word(words)
-    if topic != "" { request.reply(help_reply(topic, topic != words, Store.available()))? }
+    if topic != "" { request.reply(help_reply(topic, topic != words, sherp.has_leaderboards))? }
 }
 
 pub layer Bot(sherp: Sherp): bloodcord.Handler
-    needs { bloodcord.Rest, Store, Courses, Cache, Snipes, Downloads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.Log } {
+    needs { bloodcord.Rest, Leaderboards, Courses, Cache, Snipes, Downloads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } {
     fn commands(mut bot: bloodcord.Commands) fails { bloodcord.ApiError, bloodcord.BadCommand } {
         let data = sherp.data
         bot.route(PASTA) { slash => slash.reply(choose(data.pastas))? }?

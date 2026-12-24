@@ -30,7 +30,7 @@ priv fn course_answer(query: Vec<str>) -> str needs { Courses } {
 priv fn reply_text(data: Data, message: str) -> str { match data.static_reply(message) { .Some(reply) => reply.to_owned(), .None => "" } }
 
 priv fn unranked_scores() -> Vec<Score> {
-    [Score { user: bloodcord.UserId { value: i + 1000 }, points: ((i * 73) % 61).to_i64() - 30 } for i in 0u64..1000]
+    [Score { user: bloodcord.UserId { value: i + 1000 }, points: Points(((i * 73) % 61).to_i64() - 30) } for i in 0u64..1000]
 }
 
 priv fn memory_kib() -> Option<u64> needs { std.sys.Env } {
@@ -54,13 +54,13 @@ priv fn names(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Vec<str> { [
 
 priv fn offline_commands(settings: Settings, data: Data) -> Published
     needs { bloodcord.Host } fails { bloodcord.ApiError, bloodcord.BadCommand } {
-    provide { Offline, Memory, NoStore, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, Bot(Sherp { settings: settings.clone(), data: data.clone() }) } {
+    provide { Offline, Memory, NoLeaderboards, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, Bot(Sherp { settings: settings.clone(), data: data.clone(), has_leaderboards: true }) } {
         sort_commands(bloodcord.command_definitions()?, true)
     }
 }
 
 pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host, sqlite.Native } fails {
-    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
+    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     if arguments.len() != 3 { fail BenchError.Usage }
     let iterations = std.num.parse_u64(arguments[1]) ?? fail BenchError.Usage
@@ -108,10 +108,10 @@ priv fn print_timing(started: u64, check: u64) needs { sqlite.Native, std.sys.En
 }
 
 priv fn measure_startup(path: str) needs { bloodcord.Host, sqlite.Native }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
     let settings = Settings.load()?
     let data = Data.load()?
-    let database = open_database(path, Scripts.load(SHARED_FILES)?)?
+    let database = open_database(path)?
     defer close_database(move database)
     let published = offline_commands(settings, data)?
     print_json(Startup {
@@ -122,11 +122,11 @@ priv fn measure_startup(path: str) needs { bloodcord.Host, sqlite.Native }
 }
 
 priv fn verify_replies() needs { bloodcord.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, bloodcord.ApiError, bloodcord.BadCommand } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, bloodcord.ApiError, bloodcord.BadCommand } {
     let settings = Settings.load()?
     let data = Data.load()?
     let work = load_workload()?
-    let sherp = Sherp { settings: settings.clone(), data: data.clone(), published: offline_commands(settings, data)? }
+    let sherp = Sherp { settings: settings.clone(), data: data.clone(), has_leaderboards: true, published: offline_commands(settings, data)? }
     print_json(Verification {
         r#static: [reply_text(data, message) for message in work.r#static],
         course: provide { CoursesOnDemand(COURSE_FILE.clone()) } { [course_answer(query) for query in work.course] },
@@ -139,10 +139,9 @@ priv fn verify_replies() needs { bloodcord.Host }
 priv fn measure_board(iterations: u64, path: str) needs { bloodcord.Host, sqlite.Native }
     fails { BenchError, std.sys.IoError, std.Malformed, std.json.Bad, sqlite.Error } {
     let work = load_workload()?
-    let scripts = Scripts.load(SHARED_FILES)?
-    let database = open_database(path, scripts)?
+    let database = open_database(path)?
     defer close_database(move database)
-    provide { Sqlite(database, scripts) } {
+    provide { Sqlite(database) } {
         let check: u64 = 0
         let started = std.perf.now_ns()
         for i in 0..iterations { for step in work.board { check += board_step(step, i)? } }

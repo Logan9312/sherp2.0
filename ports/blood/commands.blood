@@ -182,14 +182,14 @@ pub fn forward_sherp_reply(message: bloodcord.Message) needs { bloodcord.Rest, s
     let _ = bloodcord.create_message(message.channel_id, receipt)?
 }
 
-priv fn help_reply(name: str, has_more_words: bool, leaderboards_available: bool) -> str {
+priv fn help_reply(name: str, has_more_words: bool, has_leaderboards: bool) -> str {
     let unknown = "No command called \"${escape_mentions(name)}\" found."
     let details = if name == "help" {
         "?help\n\nShows this message\n\nArguments:\n  command No description given\n"
     } else {
         match SharedCommand.named(name) {
             .Some(.Leaderboard { board, view }) => {
-                if !leaderboards_available { return unknown }
+                if !has_leaderboards { return unknown }
                 "?$name\n\n${SharedCommand.Leaderboard { board, view }.description()}\n\n"
             },
             .Some(command) => "${command.description()}\n\n?$name\n\n",

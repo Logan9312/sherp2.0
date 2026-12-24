@@ -21,6 +21,8 @@ pub shareable extern service Native {
 }
 
 priv const OK: i32 = 0
+priv const MISMATCH: i32 = 20
+priv const OUT_OF_RANGE: i32 = 25
 priv const ROW: i32 = 100
 priv const DONE: i32 = 101
 priv const READ_WRITE_CREATE: i32 = 6
@@ -37,13 +39,19 @@ pub struct Error { pub code: i32, pub message: str }
 @derive(Eq, std.Show)
 pub enum Value { Null, Integer { value: i64 }, Text { value: str } }
 
-pub fn Value.integer(x: Value) -> Option<i64> {
-    match x { .Integer(value) => .Some(value), _ => .None }
+pub struct Columns { priv values: Vec<Value> }
+
+pub trait Row { fn read(columns: Columns) -> Self fails { Error }; }
+
+pub fn Columns.integer(x: Columns, column: u64) -> i64 fails { Error } {
+    if x.values.get_view(column) is .Some(.Integer(value)) { value } else { fail mismatch(column, "an integer") }
 }
 
-pub fn Value.text(x: Value) -> Option<str> {
-    match x { .Text(value) => .Some(value.clone()), _ => .None }
+pub fn Columns.text(x: Columns, column: u64) -> str fails { Error } {
+    if x.values.get_view(column) is .Some(.Text(value)) { value.clone() } else { fail mismatch(column, "text") }
 }
+
+pub fn mismatch(column: u64, expected: str) -> Error { Error { code: MISMATCH, message: "column ${column + 1} should hold $expected" } }
 
 pub linear struct Database { priv handle: u64, priv statements: Map<str, u64> }
 
@@ -67,24 +75,35 @@ pub fn Database.close(move db: Database) needs { Native } {
     let _ = Native.close(handle)
 }
 
-pub fn Database.query(mut db: Database, sql: str, values: [Value]) -> Vec<Vec<Value>> needs { Native } fails { Error } {
-    let statement = db.prepared(sql)?
+pub fn Database.query<T: Row>(mut db: Database, sql: str, values: [Value]) -> Vec<T> needs { Native } fails { Error } {
+    let statement = db.bound(sql, values)?
     defer { let _ = Native.reset(statement) }
-    let expected = Native.parameter_count(statement).to_u64()
-    if values.len() < expected { fail Error { code: 25, message: "the statement needs $expected values, but got ${values.len()}" } }
-    for i in 0..expected { db.check(bind(statement, i.to_i32() + 1, values[i]))? }
-    let rows: Vec<Vec<Value>> = []
-    while true {
-        match Native.step(statement) {
-            ROW => rows.push(read_row(statement)),
-            DONE => break,
-            code => fail last_error(db.handle, code),
-        }
-    }
+    let rows: Vec<T> = []
+    while db.step(statement)? { rows.push(Row.read<T>(read_columns(statement))?) }
     rows
 }
 
-pub fn Database.run(mut db: Database, sql: str, values: [Value]) needs { Native } fails { Error } { let _ = db.query(sql, values)? }
+pub fn Database.run(mut db: Database, sql: str, values: [Value]) needs { Native } fails { Error } {
+    let statement = db.bound(sql, values)?
+    defer { let _ = Native.reset(statement) }
+    while db.step(statement)? {}
+}
+
+priv fn Database.bound(mut db: Database, sql: str, values: [Value]) -> u64 needs { Native } fails { Error } {
+    let statement = db.prepared(sql)?
+    let expected = Native.parameter_count(statement).to_u64()
+    if values.len() < expected { fail Error { code: OUT_OF_RANGE, message: "the statement needs $expected values, but got ${values.len()}" } }
+    for i in 0..expected { db.check(bind(statement, i.to_i32() + 1, values[i]))? }
+    statement
+}
+
+priv fn Database.step(db: Database, statement: u64) -> bool needs { Native } fails { Error } {
+    match Native.step(statement) {
+        ROW => true,
+        DONE => false,
+        code => fail last_error(db.handle, code),
+    }
+}
 
 pub fn Database.transaction(mut db: Database, work: |mut Database| -> () fails E) needs { Native } fails { Error, E } {
     db.run("BEGIN IMMEDIATE", [])?
@@ -123,16 +142,16 @@ priv fn bind(statement: u64, index: i32, value: Value) -> i32 needs { Native } {
     }
 }
 
-priv fn read_row(statement: u64) -> Vec<Value> needs { Native } {
-    [read_column(statement, column) for column in 0..Native.column_count(statement)]
+priv fn read_columns(statement: u64) -> Columns needs { Native } {
+    Columns { values: [read_column(statement, column) for column in 0..Native.column_count(statement)] }
 }
 
 priv fn read_column(statement: u64, column: i32) -> Value needs { Native } {
     match Native.column_type(statement, column) {
         INTEGER_COLUMN => .Integer(Native.column_integer(statement, column)),
-        TEXT_COLUMN => match Native.column_text(statement, column) {
-            .Some(text) => .Text(text.to_str() ?? ""),
-            .None => .Null,
+        TEXT_COLUMN => {
+            let .Some(text) = Native.column_text(statement, column) else { return .Null }
+            try { .Text(text.to_str()?) } catch { std.Malformed { .. } => .Null }
         },
         _ => .Null,
     }

@@ -1,12 +1,14 @@
 namespace sherp
 
+pub type Points = i64 where self > -549755813888 && self < 549755813888
+
 @derive(Copy, Eq, std.Show)
-pub struct Score { pub user: bloodcord.UserId, pub points: i64 }
+pub struct Score { pub user: bloodcord.UserId, pub points: Points }
 
 @derive(Eq, std.Show)
 pub struct Post { pub id: bloodcord.MessageId, pub channel: bloodcord.ChannelId, pub emoji: str }
 
-@derive(Copy)
+@derive(Copy, Eq, std.Hash)
 pub struct MessageKey { pub board: BoardKind, pub message: bloodcord.MessageId }
 
 @derive(Copy)
@@ -18,14 +20,21 @@ pub struct Posting { pub on: MessageKey, pub guild: bloodcord.GuildId, pub autho
 @derive(Copy)
 priv struct RemovedReactions { on: MessageKey, user: Option<bloodcord.UserId> }
 
+priv struct SavedPost { on: MessageKey, post: Post }
+
+@derive(Copy)
+priv struct ServerBoard { board: BoardKind, guild: bloodcord.GuildId }
+
 pub shareable service Store {
-    fn available() -> bool;
     fn add_reaction(reaction: NewReaction) fails { sqlite.Error };
     fn remove_reactions(on: MessageKey, user: Option<bloodcord.UserId>) fails { sqlite.Error };
     fn publish(posting: Posting, post: Post) fails { sqlite.Error };
     fn forget_message(message: MessageKey) fails { sqlite.Error };
     fn post(message: MessageKey) -> Option<Post> fails { sqlite.Error };
     fn delete_post(message: MessageKey) fails { sqlite.Error };
+}
+
+pub shareable service Scores {
     fn scores(board: BoardKind, guild: bloodcord.GuildId) -> Vec<Score> fails { sqlite.Error };
 }
 
@@ -51,28 +60,40 @@ impl Parameters for RemovedReactions {
     fn values(x: RemovedReactions) -> Vec<sqlite.Value> { [board_value(x.on.board), id_value(x.on.message.value), user_value(x.user)] }
 }
 
-pub struct Script<P> { statements: Vec<str> }
-
-pub struct Scripts {
-    schema: Script<()>,
-    add_reaction: Script<NewReaction>,
-    remove_reactions: Script<RemovedReactions>,
-    mark_boarded: Script<Posting>,
-    forget_pending: Script<MessageKey>,
-}
-
-pub fn Scripts.load(folder: str) -> Scripts needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    Scripts {
-        schema: read_script("$folder/schema.sql")?,
-        add_reaction: read_script("$folder/add_reaction.sql")?,
-        remove_reactions: read_script("$folder/remove_reactions.sql")?,
-        mark_boarded: read_script("$folder/mark_boarded.sql")?,
-        forget_pending: read_script("$folder/forget_pending.sql")?,
+impl Parameters for SavedPost {
+    fn values(x: SavedPost) -> Vec<sqlite.Value> {
+        [board_value(x.on.board), id_value(x.on.message.value), id_value(x.post.id.value), id_value(x.post.channel.value), .Text(x.post.emoji.clone())]
     }
 }
 
-priv fn read_script<P>(path: str) -> Script<P> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    Script<P> { statements: [part.trim().clone() for part in std.sys.Fs.read_text(path)?.split(";") if part.trim() != ""] }
+impl Parameters for ServerBoard { fn values(x: ServerBoard) -> Vec<sqlite.Value> { [board_value(x.board), id_value(x.guild.value)] } }
+
+impl sqlite.Row for Post {
+    fn read(columns: sqlite.Columns) -> Post fails { sqlite.Error } {
+        Post { id: bloodcord.MessageId { value: read_id(columns, 0)? }, channel: bloodcord.ChannelId { value: read_id(columns, 1)? }, emoji: columns.text(2)? }
+    }
+}
+
+impl sqlite.Row for Score {
+    fn read(columns: sqlite.Columns) -> Score fails { sqlite.Error } {
+        let points = Points.check(columns.integer(1)?) ?? fail sqlite.mismatch(1, "a score within 550 billion of zero")
+        Score { user: bloodcord.UserId { value: read_id(columns, 0)? }, points }
+    }
+}
+
+priv fn read_id(columns: sqlite.Columns, column: u64) -> u64 fails { sqlite.Error } {
+    let id = columns.integer(column)?
+    if id < 0 { fail sqlite.mismatch(column, "a Discord ID") }
+    id.to_u64()
+}
+
+pub struct Script<P> { statements: Vec<str> }
+
+pub struct Query<P, R> { sql: str }
+
+priv fn Query.run<P: Parameters, R: sqlite.Row>(x: Query<P, R>, mut db: sqlite.Database, parameters: P) -> Vec<R> needs { sqlite.Native } fails { sqlite.Error } {
+    let values = Parameters.values(parameters)
+    db.query<R>(x.sql, values.view_of())?
 }
 
 priv fn Script.run<P: Parameters>(x: Script<P>, mut db: sqlite.Database, parameters: P) needs { sqlite.Native } fails { sqlite.Error } {
@@ -84,33 +105,23 @@ priv fn Script.commit<P: Parameters>(x: Script<P>, mut db: sqlite.Database, para
     db.transaction { mut tx => x.run(mut tx, parameters)? }?
 }
 
-pub fn open_database(path: str, scripts: Scripts) -> std.sync.Shared<std.sync.Mutex<sqlite.Database>> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error } {
+pub fn open_database(path: str) -> std.sync.Shared<std.sync.Mutex<sqlite.Database>> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error } {
     if std.path.parent_view(path) is .Some(folder) { let _ = try std.sys.Fs.make_dir_all(folder) }
     let db = sqlite.Database.open(path)?
-    try { prepare_database(mut db, scripts)? } catch {
+    try { prepare_database(mut db)? } catch {
         err => { sqlite.Database.close(move db); fail err },
     }
     std.sync.Shared.new_mutex<sqlite.Database>(move db)
 }
 
-priv fn prepare_database(mut db: sqlite.Database, scripts: Scripts) needs { sqlite.Native } fails { sqlite.Error } {
+priv fn prepare_database(mut db: sqlite.Database) needs { sqlite.Native } fails { sqlite.Error } {
     db.run("PRAGMA journal_mode = WAL", [])?
     db.run("PRAGMA synchronous = FULL", [])?
-    scripts.schema.run(mut db, ())?
+    SCHEMA.run(mut db, ())?
 }
 
 pub fn close_database(move shared: std.sync.Shared<std.sync.Mutex<sqlite.Database>>) needs { sqlite.Native } {
     std.sync.Shared.release_mutex_with(move shared) { move db => sqlite.Database.close(move db) }
-}
-
-priv fn save_post(mut db: sqlite.Database, mark_boarded: Script<Posting>, posting: Posting, post: Post) needs { sqlite.Native } fails { sqlite.Error } {
-    let row: Vec<sqlite.Value> = [
-        board_value(posting.on.board), id_value(posting.on.message.value), id_value(post.id.value), id_value(post.channel.value), .Text(post.emoji.clone()),
-    ]
-    db.transaction { mut tx =>
-        tx.run("INSERT OR REPLACE INTO board_posts (board, message_id, post_id, channel_id, emoji) VALUES (?1, ?2, ?3, ?4, ?5)", row.view_of())?
-        mark_boarded.run(mut tx, posting)?
-    }?
 }
 
 pub fn BoardKind.key(x: BoardKind) -> str { match x { .OnPhone => "onphone", .Ban => "ban" } }
@@ -123,63 +134,52 @@ priv fn user_value(user: Option<bloodcord.UserId>) -> sqlite.Value {
     match user { .Some(found) => id_value(found.value), .None => .Null }
 }
 
-priv fn read_id(row: Vec<sqlite.Value>, column: u64) -> u64 { (row[column].integer() ?? 0).to_u64() }
-
-pub layer Sqlite(shared: std.sync.Shared<std.sync.Mutex<sqlite.Database>>, scripts: Scripts): Store needs { sqlite.Native } {
-    fn available() -> bool { true }
-
+pub layer Sqlite(shared: std.sync.Shared<std.sync.Mutex<sqlite.Database>>): Store needs { sqlite.Native } {
     fn add_reaction(reaction: NewReaction) fails { sqlite.Error } {
-        std.sync.Shared.with_mutex(shared) { mut db => scripts.add_reaction.commit(mut db, reaction)? }
+        std.sync.Shared.with_mutex(shared) { mut db => ADD_REACTION.commit(mut db, reaction)? }
     }
 
     fn remove_reactions(on: MessageKey, user: Option<bloodcord.UserId>) fails { sqlite.Error } {
-        std.sync.Shared.with_mutex(shared) { mut db => scripts.remove_reactions.commit(mut db, RemovedReactions { on, user })? }
+        std.sync.Shared.with_mutex(shared) { mut db => REMOVE_REACTIONS.commit(mut db, RemovedReactions { on, user })? }
     }
 
     fn publish(posting: Posting, post: Post) fails { sqlite.Error } {
-        std.sync.Shared.with_mutex(shared) { mut db => save_post(mut db, scripts.mark_boarded, posting, post)? }
+        let saved = SavedPost { on: posting.on, post: post.clone() }
+        std.sync.Shared.with_mutex(shared) { mut db =>
+            db.transaction { mut tx =>
+                SAVE_POST.run(mut tx, saved)?
+                MARK_BOARDED.run(mut tx, posting)?
+            }?
+        }
     }
 
     fn forget_message(message: MessageKey) fails { sqlite.Error } {
-        std.sync.Shared.with_mutex(shared) { mut db => scripts.forget_pending.commit(mut db, message)? }
+        std.sync.Shared.with_mutex(shared) { mut db => FORGET_PENDING.commit(mut db, message)? }
     }
 
     fn post(message: MessageKey) -> Option<Post> fails { sqlite.Error } {
-        let values = Parameters.values(message)
-        let found = std.sync.Shared.with_mutex(shared) { mut db =>
-            db.query("SELECT post_id, channel_id, emoji FROM board_posts WHERE board = ?1 AND message_id = ?2", values.view_of())?
-        }
-        let .Some(row) = found.get_view(0) else { return .None }
-        .Some(Post {
-            id: bloodcord.MessageId { value: read_id(row, 0) },
-            channel: bloodcord.ChannelId { value: read_id(row, 1) },
-            emoji: row[2].text() ?? "",
-        })
+        let found = std.sync.Shared.with_mutex(shared) { mut db => READ_POST.run(mut db, message)? }
+        found.get_cloned(0)
     }
 
     fn delete_post(message: MessageKey) fails { sqlite.Error } {
-        let values = Parameters.values(message)
-        std.sync.Shared.with_mutex(shared) { mut db =>
-            db.run("DELETE FROM board_posts WHERE board = ?1 AND message_id = ?2", values.view_of())?
-        }
-    }
-
-    fn scores(board: BoardKind, guild: bloodcord.GuildId) -> Vec<Score> fails { sqlite.Error } {
-        let values: Vec<sqlite.Value> = [board_value(board), id_value(guild.value)]
-        let found = std.sync.Shared.with_mutex(shared) { mut db =>
-            db.query("SELECT user_id, score FROM scores WHERE board = ?1 AND guild_id = ?2 ORDER BY score DESC, user_id ASC", values.view_of())?
-        }
-        [Score { user: bloodcord.UserId { value: read_id(row, 0) }, points: row[1].integer() ?? 0 } for row in found]
+        std.sync.Shared.with_mutex(shared) { mut db => DELETE_POST.run(mut db, message)? }
     }
 }
 
-pub layer NoStore: Store {
-    fn available() -> bool { false }
+pub layer SqliteScores(shared: std.sync.Shared<std.sync.Mutex<sqlite.Database>>): Scores needs { sqlite.Native } {
+    fn scores(board: BoardKind, guild: bloodcord.GuildId) -> Vec<Score> fails { sqlite.Error } {
+        std.sync.Shared.with_mutex(shared) { mut db => READ_SCORES.run(mut db, ServerBoard { board, guild })? }
+    }
+}
+
+pub layer PostsInMemory: Store {
+    let posts: std.sync.Shared<std.sync.Mutex<Map<MessageKey, Post>>> = std.sync.Shared.new_mutex<Map<MessageKey, Post>>(Map.new<MessageKey, Post>())
+
     fn add_reaction(_reaction: NewReaction) { () }
     fn remove_reactions(_on: MessageKey, _user: Option<bloodcord.UserId>) { () }
-    fn publish(_posting: Posting, _post: Post) fails { sqlite.Error } { fail sqlite.Error { code: 1, message: "the board database is unavailable" } }
+    fn publish(posting: Posting, post: Post) { std.sync.Shared.with_mutex(posts) { mut kept => kept.insert(posting.on, post.clone()) } }
     fn forget_message(_message: MessageKey) { () }
-    fn post(_message: MessageKey) -> Option<Post> { .None }
-    fn delete_post(_message: MessageKey) { () }
-    fn scores(_board: BoardKind, _guild: bloodcord.GuildId) -> Vec<Score> { [] }
+    fn post(message: MessageKey) -> Option<Post> { std.sync.Shared.with_mutex(posts) { mut kept => kept.get_cloned(message) } }
+    fn delete_post(message: MessageKey) { std.sync.Shared.with_mutex(posts) { mut kept => { let _ = kept.remove(message) } } }
 }

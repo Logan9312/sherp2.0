@@ -14,7 +14,7 @@ priv fn named(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Map<str, blo
 }
 
 test "the slash commands match the ones the Python bot registers" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoStore, NoCourses, Memory, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data() }) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoLeaderboards, NoCourses, Memory, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data(), has_leaderboards: true }) } {
         let expected = read_json<Manifest>("../shared/commands.json")?
         let ours = sort_commands(bloodcord.command_definitions()?, true)
         let guild = named(ours.guild)
@@ -31,7 +31,7 @@ test "each server gets its own commands, and other servers get none" {
     let hello = bloodcord.ApplicationCommandCreate { name: "hello" }
     let sync = bloodcord.ApplicationCommandCreate { name: "sync" }
     let leaderboard = bloodcord.ApplicationCommandCreate { name: "leaderboard" }
-    let sherp = Sherp { settings: test_settings(), data: test_data(), published: sort_commands([hello, sync, leaderboard], false) }
+    let sherp = Sherp { settings: test_settings(), data: test_data(), has_leaderboards: false, published: sort_commands([hello, sync, leaderboard], false) }
     assert names(sherp.commands_for(.Some(GUILD))) == ["hello"]
     assert names(sherp.commands_for(.Some(bloodcord.GuildId { value: 4 }))) == []
     assert names(sherp.commands_for(.None)) == ["sync"]

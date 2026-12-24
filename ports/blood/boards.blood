@@ -93,7 +93,7 @@ priv fn BoardWorker.refresh_post(mut x: BoardWorker, spot: Spot, source: bloodco
     let post = create_post(x.board, spot.guild, source, emoji, title)?
     try { Store.publish(Posting { on: x.key(source.id), guild: spot.guild, author: human_author(source) }, post)? } catch {
         err => {
-            if Store.available() { std.Log.error("couldn't save a board post: $err") }
+            std.Log.error("couldn't save a board post: $err")
             x.unsaved.insert(source.id, post.clone())
         },
     }

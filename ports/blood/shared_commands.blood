@@ -1,6 +1,6 @@
 namespace sherp
 
-@derive(Copy, Eq, std.Show)
+@derive(Copy, Eq, std.Hash, std.Show)
 pub enum BoardKind { OnPhone, Ban }
 
 @derive(Copy, Eq, std.Show)

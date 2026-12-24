@@ -1,14 +1,28 @@
 namespace sqlite
 
+@derive(Eq, std.Show)
+priv struct Item { id: i64, name: str }
+
+impl Row for Item { fn read(columns: Columns) -> Item fails { Error } { Item { id: columns.integer(0)?, name: columns.text(1)? } } }
+
+@derive(Eq, std.Show)
+priv struct Count { rows: i64 }
+
+impl Row for Count { fn read(columns: Columns) -> Count fails { Error } { Count { rows: columns.integer(0)? } } }
+
 test "values survive a round trip and statements are reused" {
     provide { Native } {
         let db = Database.open(":memory:")?
         defer Database.close(move db)
         db.run("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)", [])?
         for id in 1i64..=2 { db.run("INSERT INTO items VALUES (?1, ?2)", [.Integer(id), .Text("⭐ $id")])? }
+        assert db.query<Item>("SELECT id, name FROM items ORDER BY id", [])? == [Item { id: 1, name: "⭐ 1" }, Item { id: 2, name: "⭐ 2" }]
         db.run("INSERT INTO items VALUES (?1, ?2)", [.Integer(3), .Null])?
-        let rows = db.query("SELECT id, name FROM items ORDER BY id", [])?
-        assert rows == [[Value.Integer(1), Value.Text("⭐ 1")], [Value.Integer(2), Value.Text("⭐ 2")], [Value.Integer(3), Value.Null]]
+        let unnamed = try db.query<Item>("SELECT id, name FROM items ORDER BY id", [])
+        assert unnamed is .Err(_)
+        if unnamed is .Err(err) { assert err.message == "column 2 should hold text" }
+        let short = try db.run("INSERT INTO items VALUES (?1, ?2)", [.Integer(4)])
+        assert short is .Err(_)
     }
 }
 
@@ -22,9 +36,9 @@ test "a failed transaction is rolled back and can be retried" {
             tx.run("INSERT INTO items VALUES (1)", [])?
         }
         assert failed is .Err(_)
-        assert db.query("SELECT COUNT(*) FROM items", [])? == [[Value.Integer(0)]]
+        assert db.query<Count>("SELECT COUNT(*) FROM items", [])? == [Count { rows: 0 }]
         db.transaction() { mut tx => tx.run("INSERT INTO items VALUES (1)", [])? }?
-        assert db.query("SELECT COUNT(*) FROM items", [])? == [[Value.Integer(1)]]
+        assert db.query<Count>("SELECT COUNT(*) FROM items", [])? == [Count { rows: 1 }]
     }
 }
 
@@ -32,7 +46,7 @@ test "bad SQL reports SQLite's message" {
     provide { Native } {
         let db = Database.open(":memory:")?
         defer Database.close(move db)
-        let failed = try db.query("SELECT * FROM missing", [])
+        let failed = try db.query<Count>("SELECT * FROM missing", [])
         assert failed is .Err(_)
         if failed is .Err(err) { assert err.message.contains("no such table: missing") }
     }

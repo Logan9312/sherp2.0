@@ -3,7 +3,7 @@ namespace sherp
 priv const SIGNAL_CHECK_NS: u64 = 200_000_000
 
 pub fn main() fails {
-    BenchError, MissingToken, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, sqlite.Error,
+    BenchError, MissingToken, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error,
     bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     provide { bloodcord.Host, sqlite.Native } {
@@ -31,38 +31,45 @@ pub fn env_file_value(file: str, name: str) -> str {
 pub struct MissingToken {}
 
 priv fn start() needs { bloodcord.Host, sqlite.Native } fails {
-    std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, MissingToken, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
+    std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, MissingToken, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     let settings = Settings.load()?
     let data = Data.load()?
-    let scripts = Scripts.load(SHARED_FILES)?
     let token = read_env("BOT_TOKEN")
     if token == "" { fail MissingToken {} }
     let config = bloodcord.Config { token, intents: [.GuildMembers, .MessageContent] }
-    let opened = try { Option<std.sync.Shared<std.sync.Mutex<sqlite.Database>>>.Some(open_database(settings.database, scripts)?) } catch {
+    let boards = std.sync.Channel.new<BoardEvent>(0)
+    defer std.sync.Channel.release(move boards)
+    provide { Memory, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, bloodcord.Live(config), InOrder(boards) } {
+        match move open_saved_boards(settings.database) {
+            .Some(database) => {
+                defer close_database(move database)
+                provide { Sqlite(database), SqliteScores(database), SavedLeaderboards } {
+                    connect(Sherp { settings: settings.clone(), data: data.clone(), has_leaderboards: true }, boards)?
+                }
+            },
+            .None => provide { PostsInMemory, NoLeaderboards } {
+                connect(Sherp { settings: settings.clone(), data: data.clone(), has_leaderboards: false }, boards)?
+            },
+        }
+    }
+}
+
+priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sqlite.Database>>> needs { sqlite.Native, std.sys.Fs, std.Log } {
+    try { .Some(open_database(path)?) } catch {
         err => {
             std.Log.error("couldn't open the board database: $err")
             .None
         },
     }
-    match move opened {
-        .Some(database) => {
-            defer close_database(move database)
-            provide { Sqlite(database, scripts) } { connect(config, settings, data)? }
-        },
-        .None => provide { NoStore } { connect(config, settings, data)? },
-    }
 }
 
-priv fn connect(config: bloodcord.Config, settings: Settings, data: Data) needs { bloodcord.Host, Store }
+priv fn connect(sherp: Sherp, boards: std.sync.Channel<BoardEvent>)
+    needs { bloodcord.Host, bloodcord.Rest, bloodcord.Gateway, Store, Leaderboards, Courses, Cache, Snipes, Downloads }
     fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
-    let boards = std.sync.Channel.new<BoardEvent>(0)
-    defer std.sync.Channel.release(move boards)
-    provide { Memory, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, bloodcord.Live(config), InOrder(boards) } {
-        let sherp = Sherp { settings: settings.clone(), data: data.clone() }
-        provide { Bot(sherp) } { sherp.published = sort_commands(bloodcord.command_definitions()?, Store.available()) }
-        provide { Bot(sherp) } { serve(settings, boards)? }
-    }
+    let ready = sherp.clone()
+    provide { Bot(sherp) } { ready.published = sort_commands(bloodcord.command_definitions()?, sherp.has_leaderboards) }
+    provide { Bot(ready) } { serve(ready.settings, boards)? }
 }
 
 priv fn serve(settings: Settings, boards: std.sync.Channel<BoardEvent>)

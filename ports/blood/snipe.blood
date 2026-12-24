@@ -52,7 +52,7 @@ priv fn take_channel(mut all: Vec<Sniped>, channel: bloodcord.ChannelId, now: u6
     taken
 }
 
-pub fn capture_deleted(deleted: bloodcord.MessageDeleteEvent, seconds: f64) needs { Cache, Downloads, Snipes, std.sys.Clock, std.Log } {
+pub fn capture_deleted(deleted: bloodcord.MessageDeleteEvent, seconds: SnipeSeconds) needs { Cache, Downloads, Snipes, std.sys.Clock, std.Log } {
     let .Some(message) = Cache.take_deleted(deleted.id) else { return }
     let files: Vec<bloodcord.Upload> = []
     for attachment in message.message.attachments {
