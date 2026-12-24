@@ -29,7 +29,8 @@ unusual Unicode letters or spaces, and the leaderboard commands don't exist when
 the board database can't be opened. Messages from age-restricted channels can
 reach the boards. Board events take turns through one lock, which doesn't keep
 the order of events that arrive together, so each star or un-star asks Discord
-whether that person is reacting now before it changes any points. Ctrl+C or
+whether that person is reacting now before it changes any points. When reactions
+are cleared, the bot keeps the points of anyone Discord still lists. Ctrl+C or
 `SIGTERM` lets running commands finish and closes the board database.
 
 Run the tests with `blood test` in `ports/blood`.

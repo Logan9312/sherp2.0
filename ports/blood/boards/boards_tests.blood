@@ -184,9 +184,20 @@ priv fn star_lookup(user: u64, type: i64) -> str {
     "Method.Get /channels/2/messages/20/reactions/%E2%AD%90?after=${user - 1}&limit=1&type=$type"
 }
 
-priv enum StarEvent { Added, Removed }
+priv enum StarEvent { Added, Removed, EmojiCleared, AllCleared }
 
-priv fn StarEvent.name(x: StarEvent) -> str { match x { .Added => "MESSAGE_REACTION_ADD", .Removed => "MESSAGE_REACTION_REMOVE" } }
+priv fn StarEvent.name(x: StarEvent) -> str {
+    match x {
+        .Added => "MESSAGE_REACTION_ADD",
+        .Removed => "MESSAGE_REACTION_REMOVE",
+        .EmojiCleared => "MESSAGE_REACTION_REMOVE_EMOJI",
+        .AllCleared => "MESSAGE_REACTION_REMOVE_ALL",
+    }
+}
+
+priv fn reactors_page(after: str, type: i64) -> str {
+    "Method.Get /channels/2/messages/20/reactions/%E2%AD%90?${after}limit=100&type=$type"
+}
 
 priv fn scores_after(events: Vec<StarEvent>, normal: str, burst: str) -> Vec<Score>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sqlite.Native } fails { bloodcord.GatewayError, sqlite.Error } {
@@ -196,6 +207,8 @@ priv fn scores_after(events: Vec<StarEvent>, normal: str, burst: str) -> Vec<Sco
     replies.insert("Method.Get /channels/2/messages/20", starred(20, 1))
     replies.insert(star_lookup(6, 0), normal.clone())
     replies.insert(star_lookup(6, 1), burst.clone())
+    replies.insert(reactors_page("", 0), normal.clone())
+    replies.insert(reactors_page("", 1), burst.clone())
     provide { std.Log.Null, Sqlite(database), SqliteScores(database) } {
         for event in events { let _ = play([(event.name(), star(6, 20))], replies)? }
         Scores.scores(.OnPhone, GUILD)?
@@ -219,5 +232,63 @@ test "points follow the events when Discord can't be asked" {
         assert scores_after([.Added], DISCORD_ERROR, "[]")? == [Score { user: person_id(6), points: Points(-1) }]
         let after_removal = scores_after([.Added, .Removed], DISCORD_ERROR, "[]")?
         assert !after_removal.any { score => score.points != Points(0) }
+    }
+}
+
+test "a star added while reactions are being cleared keeps its points" {
+    let fan = "[${person(6, "fan")}]"
+    let starred_once = [Score { user: person_id(6), points: Points(-1) }]
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        assert scores_after([.Added, .AllCleared], fan, "[]")? == starred_once
+        assert scores_after([.AllCleared, .Added], fan, "[]")? == starred_once
+        assert scores_after([.Added, .EmojiCleared], fan, "[]")? == starred_once
+        assert scores_after([.Added, .EmojiCleared], "[]", fan)? == starred_once
+    }
+}
+
+test "clearing reactions takes back the author's points and the post" {
+    for cleared in ["MESSAGE_REACTION_REMOVE_ALL", "MESSAGE_REACTION_REMOVE_EMOJI"] {
+        provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks, std.Log.Null } {
+            let database = open_database(":memory:")?
+            defer close_database(move database)
+            let replies = no_replies()
+            replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
+            replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
+            replies.insert(star_lookup(6, 0), "[${person(6, "fan")}]")
+            provide { Sqlite(database), SqliteScores(database) } {
+                let _ = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
+                assert Scores.scores(.OnPhone, GUILD)? == [Score { user: person_id(5), points: Points(1) }, Score { user: person_id(6), points: Points(1) }]
+                replies.insert("Method.Get /channels/2/messages/20", message_json(20, "look at this"))
+                let calls = play([(cleared.clone(), star(6, 20))], replies)?
+                assert [call.method for call in calls if call.method != .Get] == [.Delete]
+                assert [score for score in Scores.scores(.OnPhone, GUILD)? if score.points != Points(0)] == [Score { user: person_id(6), points: Points(1) }]
+            }
+        }
+    }
+}
+
+test "a cleared message that earned its stars back keeps its post" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        let replies = no_replies()
+        replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
+        replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
+        let _ = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
+        let calls = play([("MESSAGE_REACTION_REMOVE_ALL", star(6, 20))], replies)?
+        assert [call.method for call in calls if call.path == "/channels/80/messages/90"] == [.Patch]
+    }
+}
+
+test "everyone still reacting is found, a page at a time" {
+    let calls = std.sync.Channel.new<Call>(0)
+    defer std.sync.Channel.release(move calls)
+    let replies = no_replies()
+    let first_page = [person(i, "fan") for i in 101u64..=200]
+    replies.insert(reactors_page("", 0), "[${std.text.join(first_page, ",")}]")
+    replies.insert(reactors_page("after=200&", 0), "[${person(201, "fan")}]")
+    replies.insert(reactors_page("", 1), "[${person(7, "fan")}]")
+    provide { std.Log.Null, FakeDiscord(calls, replies) } {
+        let source = std.json.decode<bloodcord.Message>(starred(20, 102))?
+        let found = test_settings().starboard.reactors(source)
+        assert found.len() == 102 && found[100].id == person_id(201) && found[101].id == person_id(7)
     }
 }

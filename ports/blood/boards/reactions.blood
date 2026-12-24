@@ -1,18 +1,24 @@
 namespace sherp
 
+priv const REACTORS_PER_PAGE: i64 = 100
+
 bundle BoardNeeds = { bloodcord.Rest, bloodcord.Cache, Store, Members, std.Log }
 
 pub fn add_boards(mut on: bloodcord.Events, boards: Vec<Board>, lock: std.sync.Shared<std.sync.Mutex<()>>) needs { BoardNeeds } {
     on.message_reaction_add { added => each_board(boards, lock) { board => try board.reaction_added(added) } }
     on.message_reaction_remove { removed =>
         each_board(boards, lock) { board =>
-            try board.reaction_removed(removed.channel_id, removed.message_id, Emoji.received(removed.emoji), .Some(removed.user_id))
+            try board.reaction_removed(removed.channel_id, removed.message_id, Emoji.received(removed.emoji), removed.user_id)
         }
     }
     on.message_reaction_remove_emoji { cleared =>
-        each_board(boards, lock) { board => try board.reaction_removed(cleared.channel_id, cleared.message_id, Emoji.received(cleared.emoji), .None) }
+        each_board(boards, lock) { board =>
+            try board.reactions_cleared(cleared.guild_id, cleared.channel_id, cleared.message_id, .Some(Emoji.received(cleared.emoji)))
+        }
     }
-    on.message_reaction_remove_all { cleared => each_board(boards, lock) { board => try board.reactions_cleared(cleared.message_id) } }
+    on.message_reaction_remove_all { cleared =>
+        each_board(boards, lock) { board => try board.reactions_cleared(cleared.guild_id, cleared.channel_id, cleared.message_id, .None) }
+    }
     on.message_delete { deleted => each_board(boards, lock) { board => try board.message_deleted(deleted.id) } }
     on.message_delete_bulk { deleted => for id in deleted.ids { each_board(boards, lock) { board => try board.message_deleted(id) } } }
 }
@@ -46,10 +52,9 @@ priv fn Board.reaction_added(x: Board, added: bloodcord.MessageReactionAddEvent)
     }
 }
 
-priv fn Board.reaction_removed(x: Board, channel: bloodcord.ChannelId, message: bloodcord.MessageId, emoji: Emoji, user: Option<bloodcord.UserId>)
+priv fn Board.reaction_removed(x: Board, channel: bloodcord.ChannelId, message: bloodcord.MessageId, emoji: Emoji, user: bloodcord.UserId)
     needs { BoardNeeds } fails { bloodcord.ApiError } {
-    let reacted_again = emoji == x.emoji && user is .Some(id) && (x.reacting_now(channel, message, id) ?? false)
-    if emoji == x.emoji && !reacted_again { log_store_error(try Store.remove_reactions(x.key(message), user)) }
+    if emoji == x.emoji && !(x.reacting_now(channel, message, user) ?? false) { log_store_error(try Store.remove_reactions(x.key(message), .Some(user))) }
     if x.threshold_for(emoji) is .Some(_) && x.find_post(message) is .Some(post) { x.update_post(post, bloodcord.get_message(channel, message)?)? }
 }
 
@@ -69,9 +74,58 @@ priv fn Board.reacting_now(x: Board, channel: bloodcord.ChannelId, message: bloo
     .Some(false)
 }
 
-priv fn Board.reactions_cleared(x: Board, message: bloodcord.MessageId) needs { BoardNeeds } fails { bloodcord.ApiError } {
-    log_store_error(try Store.remove_reactions(x.key(message), .None))
-    x.drop_post(message)?
+priv fn Board.reactions_cleared(x: Board, guild: Option<bloodcord.GuildId>, channel: bloodcord.ChannelId, message: bloodcord.MessageId, cleared: Option<Emoji>)
+    needs { BoardNeeds } fails { bloodcord.ApiError } {
+    let .Some(server) = guild else { return }
+    let clears_stars = cleared is .None || cleared is .Some(emoji) && emoji == x.emoji
+    let clears_title = cleared is .None || cleared is .Some(emoji) && x.threshold_for(emoji) is .Some(_)
+    if channel == x.channel || !clears_stars && !clears_title { return }
+    let source = try { Option.Some(bloodcord.get_message(channel, message)?) } catch {
+        err => {
+            std.Log.error("couldn't check a cleared message for the ${x.label}, so the event was trusted: $err")
+            .None
+        },
+    }
+    if clears_stars {
+        let remaining = if source is .Some(current) { x.new_reactions(server, current) } else { [] }
+        log_store_error(try Store.remove_reactions(x.key(message), .None))
+        for reaction in remaining { log_store_error(try Store.add_reaction(reaction)) }
+    }
+    if source is .Some(current) {
+        if x.find_post(message) is .Some(post) { x.update_post(post, current)? }
+    } else if cleared is .None {
+        x.drop_post(message)?
+    }
+}
+
+priv fn Board.new_reactions(x: Board, guild: bloodcord.GuildId, source: bloodcord.Message) -> Vec<NewReaction> needs { bloodcord.Rest, std.Log } {
+    if reaction_count(source, x.emoji) is .None { return [] }
+    [
+        NewReaction { on: x.key(source.id), guild, author: human_author(source), user: reactor.id }
+        for reactor in x.reactors(source) if reactor.bot != .Some(true) && reactor.id != source.author.id
+    ]
+}
+
+pub fn Board.reactors(x: Board, source: bloodcord.Message) -> Vec<bloodcord.User> needs { bloodcord.Rest, std.Log } {
+    let found: Vec<bloodcord.User> = []
+    for type in [bloodcord.ReactionType.Normal, bloodcord.ReactionType.Burst] {
+        let after: Option<bloodcord.UserId> = .None
+        loop {
+            let query = bloodcord.ListMessageReactionsByEmojiQuery { after, limit: .Some(REACTORS_PER_PAGE), type: .Some(type) }
+            let page = try { bloodcord.list_message_reactions_by_emoji(source.channel_id, source.id, x.emoji.route(), query)? } catch {
+                err => {
+                    std.Log.error("couldn't list who is reacting for the ${x.label}: $err")
+                    return found
+                },
+            }
+            for reactor in page {
+                after = .Some(reactor.id)
+                found.push(reactor.clone())
+            }
+            if page.len().to_i64() < REACTORS_PER_PAGE { break }
+        }
+    }
+    found
 }
 
 priv fn Board.message_deleted(x: Board, message: bloodcord.MessageId) needs { BoardNeeds } fails { bloodcord.ApiError } {
