@@ -6,16 +6,16 @@ pub fn Content.load() -> Content needs { std.sys.Fs } fails { std.sys.IoError, s
     Content { replies: Replies.load()?, kattis: Kattis.load()?, slogans: Slogans.load()?, photos: Photos.load()?, eight_ball: EightBall.load()? }
 }
 
-pub struct Sherp { pub settings: Settings, pub content: Content, pub online_since: u64 = 0 }
+pub struct Sherp { pub settings: Settings, pub content: Content, pub started_at: u64 = 0 }
 
-bundle SharedNeeds = { bloodcord.Rest, Leaderboards, Snipes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log }
+bundle SharedNeeds = { bloodcord.Rest, Leaderboards, Snipes, Vitals, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log }
 
 priv fn Sherp.shared_commands(x: Sherp, mut on: SharedCommands) needs { SharedNeeds } fails { bloodcord.ApiError } {
     Leaderboards.add(mut on)?
     add_photos(mut on, x.content.photos)?
     add_eight_ball(mut on, x.content.eight_ball)?
     add_snipe(mut on)?
-    add_ping(mut on, x.online_since)?
+    add_ping(mut on, x.started_at)?
 }
 
 priv fn Sherp.known_commands(x: Sherp) -> Vec<SharedCommand> needs { SharedNeeds } fails { bloodcord.ApiError } {

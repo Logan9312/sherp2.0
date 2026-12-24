@@ -14,38 +14,57 @@ priv layer SteppingClock: std.sys.Clock {
     fn sleep(_d: std.time.Duration) { () }
 }
 
-priv fn ping_calls(request: Request) -> Vec<Call> needs { std.sys.Fs } fails { bloodcord.ApiError } {
+priv fn ping_calls(event: bloodcord.Event, request: Request) -> Vec<Call> needs { Vitals, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
     let calls = std.sync.Channel.new<Call>(0)
     defer std.sync.Channel.release(move calls)
     let replies = no_replies()
     for path in ["/channels/2/messages", "/webhooks/9/t"] { replies.insert("Method.Post $path", message_json(31, "")) }
-    provide { SteppingClock, FakeDiscord(calls, replies) } {
+    Vitals.observe(event)
+    provide { FakeDiscord(calls, replies) } {
         let asked = request.clone()
         answer_ping(mut asked, 0)?
     }
     drained(calls)
 }
 
-test "ping times one call to Discord and sends its stats once" {
-    provide { std.sys.SystemFs } {
-        let from_message = ping_calls(Request.from_message(std.json.decode<bloodcord.MessageCreateEvent>(message_json(20, "?ping"))?))?
+test "ping times itself and Discord, and sends its stats once" {
+    provide { std.sys.SystemFs, SteppingClock, VitalsInMemory } {
+        let message = std.json.decode<bloodcord.MessageCreateEvent>(message_json(20, "?ping"))?
+        let from_message = ping_calls(.MessageCreate(message.clone()), Request.from_message(message))?
         assert [call.path.clone() for call in from_message] == ["/channels/2/typing", "/channels/2/messages"]
-        let from_slash = ping_calls(Request.from_interaction(bloodcord.Interaction.from_json_str(slash(r#"{"id":"1","name":"ping","type":1}"#))?))?
+        let interaction = bloodcord.Interaction.from_json_str(slash(r#"{"id":"1","name":"ping","type":1}"#))?
+        let from_slash = ping_calls(.InteractionCreate(interaction.clone()), Request.from_interaction(interaction))?
         assert from_slash.len() == 2 && from_slash[0].path == "/interactions/1/t/callback" && from_slash[1].path.starts_with("/webhooks/9/t")
         for calls in [from_message, from_slash] {
-            assert !calls[0].body.contains("Response")
-            assert calls[1].body.contains("**Response:** 84 ms\\n**Uptime:** 0s\\n**Memory:** ")
+            assert !calls[0].body.contains("Sherp")
+            assert calls[1].body.contains("**Sherp:** 84 ms\\n**Discord round trip:** 84 ms\\n**Uptime:** 0s\\n**Events handled:** ")
+            assert calls[1].body.contains("**CPU used:** ") && calls[1].body.contains("**Memory:** ")
         }
     }
 }
 
-test "ping shows uptime in the two or three largest units" {
-    for (seconds, uptime) in [(9u64, "9s"), (125, "2m 5s"), (7384, "2h 3m"), (183900, "2d 3h 5m")] {
-        assert stats_text(400000, seconds * 1000000000, .Some(13032)) == "**Response:** 0 ms\n**Uptime:** $uptime\n**Memory:** 13 MiB"
-    }
+test "ping's stats fit the size of each number, and leave out what isn't known" {
+    let stats = Stats { sherp_ns: .Some(41600), discord_ns: 84400000, startup_ns: .Some(1290000000), uptime_ns: 183900000000000, events: 5120, cpu_ticks: .Some(730), memory_kib: .Some(13032) }
+    assert stats.text() == "**Sherp:** 42 µs\n**Discord round trip:** 84 ms\n**Started in:** 1.2 s\n**Uptime:** 2d 3h 5m\n**Events handled:** 5120\n**CPU used:** 7.3 s\n**Memory:** 13 MiB (Python used 108)"
+    let unknown = Stats { sherp_ns: .None, startup_ns: .None, cpu_ticks: .None, memory_kib: .None, ..stats }
+    assert unknown.text() == "**Discord round trip:** 84 ms\n**Uptime:** 2d 3h 5m\n**Events handled:** 5120"
 }
 
-test "memory comes from the resident size line" {
+test "uptime uses its largest units" {
+    for (seconds, uptime) in [(9u64, "9s"), (125, "2m 5s"), (7384, "2h 3m"), (183900, "2d 3h 5m")] { assert uptime_text(seconds) == uptime }
+}
+
+test "memory and processor time come from Linux's process files" {
     assert resident_kib("Name:\tsherp\nVmHWM:\t   20000 kB\nVmRSS:\t   13032 kB\n") == .Some(13032)
-    assert resident_kib("") == .None
+    assert cpu_ticks("7 (a ) b) S 1 7 7 0 -1 4194560 900 0 3 0 41 9 0 0 20 0 5 0 100 200 300") == .Some(50)
+    assert resident_kib("") == .None && cpu_ticks("") == .None
+}
+
+test "only the newest arrivals are remembered" {
+    provide { std.sys.Clock.Fixed, VitalsInMemory } {
+        for id in 1u64..=65 { Vitals.observe(.MessageCreate(std.json.decode<bloodcord.MessageCreateEvent>(message_json(id, ""))?)) }
+        let activity = Vitals.activity()
+        assert activity.events == 65
+        assert activity.arrived(1) is .None && activity.arrived(2) is .Some(_) && activity.arrived(65) is .Some(_)
+    }
 }

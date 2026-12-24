@@ -3,9 +3,9 @@ Lock {
     LockedDep {
       name: "bloodcord"
       url: "https://github.com/Logan9312/Bloodcord"
-      version: "0.3.0"
-      commit: "776464d2f5b00b96b45606e2d5af46fd90a93ad6"
-      hash: "blake3:10f1f82c5fc30f5175cb8f93523d6e833469a153d206750302ff508fef4e8cbc"
+      version: "0.4.0"
+      commit: "e076053c2d2039029ffb018741c233b1ef81c62e"
+      hash: "blake3:a9a65244758ce82ddae792d93a0fa1d4ff02d99c2dff81f2b4080236f04a467c"
       deps: ["http"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     }

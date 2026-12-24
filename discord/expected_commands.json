@@ -1,7 +1,7 @@
 [
   {
     "name": "ping",
-    "description": "Show response time, uptime and memory.",
+    "description": "Show how fast Sherp is and what it uses.",
     "type": 1
   },
   {

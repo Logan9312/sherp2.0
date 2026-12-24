@@ -6,7 +6,7 @@ priv const ORDERED_EVENTS: [str; 11] = [
 ]
 
 /// Bloodcord handles events at the same time, so anything that depends on their order happens here first.
-pub layer InOrder: bloodcord.Gateway needs { bloodcord.Gateway, Members, RecentMessages, std.tasks.Tasks } {
+pub layer InOrder: bloodcord.Gateway needs { bloodcord.Gateway, Members, RecentMessages, Vitals, std.tasks.Tasks } {
     fn listen(handled_events: Vec<str>, sink: std.sync.Channel<bloodcord.Event>) fails { bloodcord.GatewayError } {
         let wanted = handled_events.clone()
         for name in ORDERED_EVENTS { if !wanted.contains(name) { wanted.push(name.clone()) } }
@@ -29,9 +29,10 @@ pub layer InOrder: bloodcord.Gateway needs { bloodcord.Gateway, Members, RecentM
 }
 
 priv fn pass_on(arriving: std.sync.Channel<bloodcord.Event>, sink: std.sync.Channel<bloodcord.Event>)
-    needs { bloodcord.Gateway, Members, RecentMessages } {
+    needs { bloodcord.Gateway, Members, RecentMessages, Vitals } {
     loop {
         let event = try { arriving.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        Vitals.observe(event)
         Members.observe(event)
         RecentMessages.observe(event)
         if event is .GuildCreate(created) {

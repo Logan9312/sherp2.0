@@ -1,13 +1,16 @@
 namespace sherp
 
+priv const KEEP_CONNECTIONS_MS: u64 = 90000
+
 pub fn main() fails {
     std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     provide { bloodcord.Host, sqlite.Native } {
-        let sherp = Sherp { settings: Settings.load()?, content: Content.load()?, online_since: std.sys.Clock.now() }
+        let started_at = std.sys.Clock.now()
+        let sherp = Sherp { settings: Settings.load()?, content: Content.load()?, started_at }
         let config = bloodcord.Config { token: load_token()?, intents: [.GuildMembers, .MessageContent] }
         provide {
-            bloodcord.Live(config), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,
+            bloodcord.Live(config), http.Client.Reactor(http.ClientReactorConfig { idle_pool_timeout_ms: KEEP_CONNECTIONS_MS }), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory, VitalsInMemory,
             CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads,
         } {
             match move open_saved_boards(sherp.settings.database) {
@@ -31,7 +34,7 @@ priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sq
 }
 
 priv fn run(sherp: Sherp)
-    needs { bloodcord.Host, bloodcord.Gateway, BoardNeeds, Leaderboards, Courses, RecentMessages, Snipes, Downloads }
+    needs { bloodcord.Host, bloodcord.Gateway, BoardNeeds, Leaderboards, Courses, RecentMessages, Snipes, Downloads, Vitals }
     fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
     provide { Bot(sherp) } {
         publish_commands()?

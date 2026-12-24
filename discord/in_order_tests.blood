@@ -1,7 +1,7 @@
 namespace sherp
 
 test "messages and names are remembered before the bot handles an event" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, MembersInMemory, MessagesInMemory, InOrder, FakeGateway([
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, MembersInMemory, MessagesInMemory, VitalsInMemory, InOrder, FakeGateway([
         ("MESSAGE_CREATE", message_json(20, "secret")),
         ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#),
     ]) } {

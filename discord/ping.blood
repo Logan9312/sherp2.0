@@ -1,22 +1,54 @@
 namespace sherp
 
-pub fn add_ping(mut on: SharedCommands, online_since: u64) needs { bloodcord.Rest, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
-    on.route(SharedCommand { name: "ping", description: "Show response time, uptime and memory." }) { mut request =>
-        answer_ping(mut request, online_since)?
+priv const NS_PER_MS: u64 = 1000000
+priv const CPU_TICKS_PER_SECOND: u64 = 100
+priv const PYTHON_MEMORY_MIB: u64 = 108
+
+@derive(Eq, std.Show)
+pub struct Stats {
+    pub sherp_ns: Option<u64>,
+    pub discord_ns: u64,
+    pub startup_ns: Option<u64>,
+    pub uptime_ns: u64,
+    pub events: u64,
+    pub cpu_ticks: Option<u64>,
+    pub memory_kib: Option<u64>,
+}
+
+pub fn add_ping(mut on: SharedCommands, started_at: u64) needs { bloodcord.Rest, Vitals, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "ping", description: "Show how fast Sherp is and what it uses." }) { mut request =>
+        answer_ping(mut request, started_at)?
     }
 }
 
-pub fn answer_ping(mut request: Request, online_since: u64) needs { bloodcord.Rest, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
+pub fn answer_ping(mut request: Request, started_at: u64) needs { bloodcord.Rest, Vitals, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
     let asked = std.sys.Clock.now()
     if request.is_slash() { request.defer_reply()? } else { let _ = bloodcord.trigger_typing_indicator(request.channel())? }
     let answered = std.sys.Clock.now()
-    let status = try { std.sys.Fs.read_text("/proc/self/status")? } catch { _ => "" }
-    request.reply(stats_text(answered - asked, answered - online_since, resident_kib(status)))?
+    let activity = Vitals.activity()
+    let stats = Stats {
+        sherp_ns: activity.arrived(request.id()).map({ move arrived => asked - arrived }),
+        discord_ns: answered - asked,
+        startup_ns: activity.ready_at.map({ move ready => ready - started_at }),
+        uptime_ns: answered - started_at,
+        events: activity.events,
+        cpu_ticks: cpu_ticks(process_file("stat")),
+        memory_kib: resident_kib(process_file("status")),
+    }
+    request.reply(stats.text())?
 }
 
-pub fn stats_text(response_ns: u64, uptime_ns: u64, memory_kib: Option<u64>) -> str {
-    let lines: Vec<str> = ["**Response:** ${(response_ns + 500000) / 1000000} ms", "**Uptime:** ${uptime_text(uptime_ns / 1000000000)}"]
-    if memory_kib is .Some(kib) { lines.push("**Memory:** ${(kib + 512) / 1024} MiB") }
+priv fn process_file(name: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("/proc/self/$name")? } catch { _ => "" } }
+
+pub fn Stats.text(x: Stats) -> str {
+    let lines: Vec<str> = []
+    if x.sherp_ns is .Some(ns) { lines.push("**Sherp:** ${short_time(ns)}") }
+    lines.push("**Discord round trip:** ${short_time(x.discord_ns)}")
+    if x.startup_ns is .Some(ns) { lines.push("**Started in:** ${short_time(ns)}") }
+    lines.push("**Uptime:** ${uptime_text(x.uptime_ns / 1000000000)}")
+    lines.push("**Events handled:** ${x.events}")
+    if x.cpu_ticks is .Some(ticks) { lines.push("**CPU used:** ${short_time(ticks * 1000 / CPU_TICKS_PER_SECOND * NS_PER_MS)}") }
+    if x.memory_kib is .Some(kib) { lines.push("**Memory:** ${(kib + 512) / 1024} MiB (Python used $PYTHON_MEMORY_MIB)") }
     std.text.join(lines, "\n")
 }
 
@@ -25,6 +57,19 @@ pub fn resident_kib(status: str) -> Option<u64> {
         if line.starts_with("VmRSS:") { return try std.num.parse_u64(std.text.split_whitespace(line)[1]) }
     }
     .None
+}
+
+pub fn cpu_ticks(stat: str) -> Option<u64> {
+    let .Some(name_end) = (try stat.rfind(")")).ok() else { return .None }
+    let fields = std.text.split_whitespace(stat[name_end + 1..])
+    if fields.len() < 13 { return .None }
+    try { .Some(std.num.parse_u64(fields[11])? + std.num.parse_u64(fields[12])?) } catch { _ => .None }
+}
+
+priv fn short_time(ns: u64) -> str {
+    if ns < NS_PER_MS { return "${(ns + 500) / 1000} µs" }
+    let ms = (ns + NS_PER_MS / 2) / NS_PER_MS
+    if ms < 1000 { "$ms ms" } else { "${ms / 1000}.${ms % 1000 / 100} s" }
 }
 
 priv fn uptime_text(seconds: u64) -> str {
