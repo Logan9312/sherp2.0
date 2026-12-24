@@ -1,0 +1,95 @@
+namespace sherp
+
+priv const CONFIG_FILE: str = "bot_config.toml"
+
+pub struct Settings {
+    pub guilds: Vec<bloodcord.GuildId>,
+    pub snipe_seconds: SnipeSeconds,
+    pub database: str,
+    pub starboard: Board,
+    pub wall_of_shame: Board,
+}
+
+pub type SnipeSeconds = f64 where self >= 0.0 && self <= 86400.0
+
+priv struct SnipeTimer { seconds: SnipeSeconds }
+
+impl config.Value for SnipeTimer {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> SnipeTimer fails { config.Error } {
+        let seconds = std.num.parse_f64(raw) ?? -1.0
+        SnipeTimer { seconds: SnipeSeconds.check(seconds) ?? fail invalid(key, "0 to 86400 seconds", raw, origin) }
+    }
+}
+
+impl config.Value for Emoji {
+    fn from_config(raw: str, key: str, origin: config.Origin) -> Emoji fails { config.Error } {
+        if raw == "" { fail invalid(key, "an emoji", raw, origin) }
+        Emoji.parse(raw)
+    }
+}
+
+priv fn invalid(key: str, expected: str, raw: str, origin: config.Origin) -> config.Error {
+    let error = config.Error.new()
+    error.push(config.Issue.invalid_value(key, expected, raw, .Some(origin.clone()), false))
+    error
+}
+
+@derive(config.Config)
+priv struct ConfigFile {
+    @config.Config(key: "snipe.timer") snipe: Option<SnipeTimer>,
+    @config.Config(key: "boards.db_path") database: Option<str>,
+    @config.Config(key: "starboard.channel") star_channel: Option<u64>,
+    @config.Config(key: "starboard.emoji", env: "starboard.onphone_emoji") star_emoji: Option<Emoji>,
+    @config.Config(key: "starboard.onphone_threshold") star_threshold: Option<i64>,
+    @config.Config(key: "starboard.other_threshold") other_threshold: Option<i64>,
+    @config.Config(key: "wallofshame.channel") shame_channel: Option<u64>,
+    @config.Config(key: "wallofshame.emoji", env: "wallofshame.ban_emoji") shame_emoji: Option<Emoji>,
+    @config.Config(key: "wallofshame.ban_threshold") shame_threshold: Option<i64>,
+}
+
+pub fn Settings.load() -> Settings needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error, config.Error } {
+    Settings.parse(if std.sys.Fs.exists(CONFIG_FILE)? { std.sys.Fs.read_text(CONFIG_FILE)? } else { "" })?
+}
+
+pub fn Settings.parse(text: str) -> Settings fails { toml.Error, config.Error } {
+    let snapshot = config.parse_toml_config(text, CONFIG_FILE)?
+    let file = snapshot.decode<ConfigFile>()?
+    let document = toml.parse(text)?
+    let guilds = read_list<u64>(snapshot, document, "general", "guild_ids")? ?? [402891511991369740]
+    let star = starboard()
+    let shame = wall_of_shame()
+    Settings {
+        guilds: [bloodcord.GuildId { value: id } for id in guilds],
+        snipe_seconds: if file.snipe is .Some(timer) { timer.seconds } else { SnipeSeconds(10.0) },
+        database: file.database.clone() ?? "db/boards.db",
+        starboard: Board {
+            channel: bloodcord.ChannelId { value: file.star_channel ?? star.channel.value },
+            emoji: file.star_emoji.clone() ?? star.emoji.clone(),
+            threshold: file.star_threshold ?? star.threshold,
+            other_threshold: .Some(file.other_threshold ?? 5),
+            excluded: read_list<Emoji>(snapshot, document, "starboard", "excluded_emojis")? ?? star.excluded.clone(),
+            ..star.clone()
+        },
+        wall_of_shame: Board {
+            channel: bloodcord.ChannelId { value: file.shame_channel ?? shame.channel.value },
+            emoji: file.shame_emoji.clone() ?? shame.emoji.clone(),
+            threshold: file.shame_threshold ?? shame.threshold,
+            excluded: read_list<Emoji>(snapshot, document, "wallofshame", "excluded_emojis")? ?? [],
+            ..shame.clone()
+        },
+    }
+}
+
+/// `config` drops empty lists, so the length comes from the document itself.
+priv fn read_list<T: config.Value>(snapshot: config.Snapshot, document: toml.Value, table: str, key: str) -> Option<Vec<T>> fails { config.Error } {
+    let .Some(section) = document.get_table(table) else { return .None }
+    let .Some(items) = section.get_array(key) else { return .None }
+    .Some([snapshot.require<T>("$table.$key.$i")? for i in 0..items.len()])
+}
+
+pub fn Settings.boards(x: Settings) -> Vec<Board> { [x.starboard.clone(), x.wall_of_shame.clone()] }
+
+pub fn load_token() -> str needs { std.sys.Env, std.sys.Fs } fails { config.Error } {
+    let loaded = config.Loader.new().with_dotenv_file(".env", true).with_env_keys(["BOT_TOKEN"]).finish()?
+    loaded.require<str>("BOT_TOKEN")?
+}

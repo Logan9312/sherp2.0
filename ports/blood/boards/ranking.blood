@@ -1,0 +1,48 @@
+namespace sherp
+
+priv const INDEX_BITS: u64 = 24
+priv const POINTS_LIMIT: i64 = 1 << 39
+priv const MOST_SCORES: u64 = 1 << INDEX_BITS
+
+@derive(Copy, Eq, std.Show)
+pub struct Ranked { pub user: bloodcord.UserId, pub points: Points, pub rank: u64 }
+
+pub fn rank_scores(scores: Vec<Score>, include: Option<bloodcord.UserId>) -> Vec<Ranked> requires scores.len() < MOST_SCORES {
+    let all = scores.clone()
+    if include is .Some(user) && !scores.any({ score => score.user == user }) { all.push(Score { user, points: Points(0) }) }
+    let order = highest_first(all)
+    let ranked: Vec<Ranked> = Vec.with_capacity<Ranked>(all.len())
+    let tie_start: u64 = 0
+    for i in 0..order.len() {
+        let score = all[order[i]]
+        if i > 0 && score.points != ranked[i - 1].points {
+            sort_tie(mut ranked, tie_start)
+            tie_start = i
+        }
+        ranked.push(Ranked { user: score.user, points: score.points, rank: tie_start + 1 })
+    }
+    sort_tie(mut ranked, tie_start)
+    ranked
+}
+
+priv fn highest_first(scores: Vec<Score>) -> Vec<u64> {
+    let keys = [((POINTS_LIMIT - scores[i].points).to_u64() << INDEX_BITS) | i for i in 0..scores.len()]
+    keys.sort_unstable()
+    for key in mut keys { key = key & ((1 << INDEX_BITS) - 1) }
+    keys
+}
+
+priv fn sort_tie(mut ranked: Vec<Ranked>, start: u64) {
+    let tied = ranked.slice_mut(start, ranked.len())
+    tied.sort_unstable_by({ a, b => std.Ord.cmp(a.user.value, b.user.value) })
+}
+
+pub fn points_text(points: i64) -> str {
+    let digits = "${points.abs()}"
+    let text = if points < 0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { text.push(",") }
+        text.push(digits[i..i + 1])
+    }
+    if points == 1 || points == -1 { "$text pt" } else { "$text pts" }
+}

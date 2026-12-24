@@ -1,0 +1,7 @@
+namespace sherp
+
+test "a missing course list is reported instead of stopping the bot" {
+    provide { std.sys.SystemFs, std.Log.Null, CoursesOnDemand("missing.json") } {
+        assert Courses.reply(.Description, "CMPUT", "174") == "The course list is unavailable."
+    }
+}

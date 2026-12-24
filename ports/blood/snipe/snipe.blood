@@ -1,0 +1,104 @@
+namespace sherp
+
+@derive(Eq, std.Show)
+pub struct Sniped {
+    pub message: bloodcord.MessageCreateEvent,
+    pub files: Vec<bloodcord.Upload>,
+    pub expires_at: u64,
+}
+
+@derive(Eq, std.Show)
+pub struct DownloadFailed { pub detail: str }
+
+pub shareable service Downloads {
+    fn fetch(url: str) -> Vec<u8> fails { DownloadFailed };
+}
+
+pub layer HttpDownloads: Downloads
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    fn fetch(url: str) -> Vec<u8> fails { DownloadFailed } {
+        provide { http.ClientFetch(http.ClientFetchConfig {}) } {
+            try { http.Client.get(url)?.filter_status_ok()?.body } catch { err => fail DownloadFailed { detail: "$err" } }
+        }
+    }
+}
+
+pub shareable service Snipes {
+    fn save(sniped: Sniped);
+    fn take(channel: bloodcord.ChannelId) -> Vec<Sniped>;
+}
+
+pub layer RecentSnipes: Snipes needs { std.sys.Clock } {
+    let saved: std.sync.Shared<std.sync.Mutex<Vec<Sniped>>> = std.sync.Shared.new_mutex<Vec<Sniped>>([])
+
+    fn save(sniped: Sniped) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(saved) { mut all =>
+            all.retain({ one => one.expires_at > now })
+            all.push(sniped.clone())
+        }
+    }
+
+    fn take(channel: bloodcord.ChannelId) -> Vec<Sniped> {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(saved) { mut all => take_channel(mut all, channel, now) }
+    }
+}
+
+priv fn take_channel(mut all: Vec<Sniped>, channel: bloodcord.ChannelId, now: u64) -> Vec<Sniped> {
+    all.retain({ one => one.expires_at > now })
+    let taken = all.filter({ one => one.message.message.channel_id == channel })
+    all.retain({ one => one.message.message.channel_id != channel })
+    taken
+}
+
+pub fn capture_deleted(deleted: bloodcord.MessageDeleteEvent, seconds: SnipeSeconds) needs { RecentMessages, Downloads, Snipes, std.sys.Clock, std.Log } {
+    let .Some(message) = RecentMessages.take_deleted(deleted.id) else { return }
+    let files: Vec<bloodcord.Upload> = []
+    for attachment in message.message.attachments {
+        try { files.push(bloodcord.Upload { filename: attachment.filename.clone(), data: download(attachment)? }) } catch {
+            DownloadFailed { detail } => std.Log.warn("couldn't save a deleted attachment: $detail"),
+        }
+    }
+    let expires_at = std.sys.Clock.now() + (seconds * 1000000000.0).to_u64()
+    Snipes.save(Sniped { message, files, expires_at })
+}
+
+priv fn download(attachment: bloodcord.Attachment) -> Vec<u8> needs { Downloads } fails { DownloadFailed } {
+    try { Downloads.fetch(attachment.proxy_url)? } catch { DownloadFailed { .. } => Downloads.fetch(attachment.url)? }
+}
+
+priv fn sniped_reply(sniped: Sniped) -> bloodcord.MessageCreate {
+    let author = sniped.message.message.author
+    let nick: Option<str> = if sniped.message.member is .Some(member) { member.nick.clone() } else { .None }
+    let embeds: Vec<bloodcord.Embed> = [bloodcord.Embed {
+        description: sniped.message.message.content.clone(),
+        color: .Some(0x00ff00),
+        author: .Some(bloodcord.EmbedAuthor {
+            name: "${display_name(author, nick)}(${author.username})",
+            icon_url: member_avatar_url(sniped.message),
+        }),
+    }]
+    for file in sniped.files {
+        if embeds.len() < 10 { embeds.push(bloodcord.Embed { image: embed_image("attachment://${file.filename}") }) }
+    }
+    bloodcord.MessageCreate { embeds }
+}
+
+pub fn add_snipe(mut on: SharedCommands) needs { bloodcord.Rest, Snipes } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "snipe", description: "Show recently deleted messages." }) { mut request => snipe(mut request)? }
+}
+
+priv fn snipe(mut request: Request) needs { bloodcord.Rest, Snipes } fails { bloodcord.ApiError } {
+    request.defer_reply()?
+    let sniped = Snipes.take(request.channel())
+    if sniped.is_empty() { return request.reply("Nothing found!")? }
+    for i in 0..sniped.len() {
+        try { request.send(sniped_reply(sniped[i]), sniped[i].files)? } catch {
+            err => {
+                for unsent in sniped.view_of()[i..] { Snipes.save(unsent) }
+                fail err
+            },
+        }
+    }
+}

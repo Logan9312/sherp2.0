@@ -1,0 +1,47 @@
+namespace sherp
+
+pub fn main() fails {
+    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, sqlite.Error,
+    bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
+} {
+    provide { bloodcord.Host, sqlite.Native } {
+        let arguments = std.os.args()
+        if arguments.len() > 0 && arguments[0] == "--bench" { benchmark(arguments.slice(1, arguments.len()))? } else { start()? }
+    }
+}
+
+priv fn start() needs { bloodcord.Host, sqlite.Native } fails {
+    std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
+} {
+    let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
+    let config = bloodcord.Config { token: load_token()?, intents: [.GuildMembers, .MessageContent] }
+    provide {
+        bloodcord.Live(config), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,
+        CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads,
+    } {
+        match move open_saved_boards(sherp.settings.database) {
+            .Some(database) => {
+                defer close_database(move database)
+                provide { Sqlite(database), SqliteScores(database), SavedLeaderboards(sherp.settings.boards()) } { run(sherp)? }
+            },
+            .None => provide { PostsInMemory, NoLeaderboards } { run(sherp)? },
+        }
+    }
+}
+
+priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sqlite.Database>>> needs { sqlite.Native, std.sys.Fs, std.Log } {
+    try { .Some(open_database(path)?) } catch {
+        err => {
+            std.Log.error("couldn't open the board database: $err")
+            .None
+        },
+    }
+}
+
+priv fn run(sherp: Sherp)
+    needs { bloodcord.Host, bloodcord.Gateway, BoardNeeds, Leaderboards, Courses, RecentMessages, Snipes, Downloads }
+    fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
+    let ready = sherp.clone()
+    provide { Bot(sherp) } { ready.published = sherp.sorted_commands()? }
+    provide { Bot(ready) } { bloodcord.run_until_stopped()? }
+}

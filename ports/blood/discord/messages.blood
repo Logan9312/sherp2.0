@@ -1,0 +1,38 @@
+namespace sherp
+
+pub fn display_name(user: bloodcord.User, nick: Option<str>) -> str {
+    let nickname = nick.clone() ?? ""
+    if nickname != "" { return nickname }
+    let global_name = user.global_name.clone() ?? ""
+    if global_name != "" { global_name } else { user.username.clone() }
+}
+
+pub fn user_tag(user: bloodcord.User) -> str {
+    if user.discriminator == "0" || user.discriminator == "" { user.username.clone() } else { "${user.username}#${user.discriminator}" }
+}
+
+pub fn avatar_url(user: bloodcord.User) -> str {
+    let .Some(hash) = user.avatar else {
+        let discriminator = std.num.parse_u64(user.discriminator) ?? 0
+        let index = if discriminator == 0 { (user.id.value >> 22) % 6 } else { discriminator % 5 }
+        return "https://cdn.discordapp.com/embed/avatars/$index.png"
+    }
+    "https://cdn.discordapp.com/avatars/${user.id}/$hash.${image_format(hash)}?size=1024"
+}
+
+pub fn member_avatar_url(event: bloodcord.MessageCreateEvent) -> str {
+    let user = event.message.author.id
+    if event.guild_id is .Some(guild) && event.member is .Some(member) && member.avatar is .Some(hash) {
+        return "https://cdn.discordapp.com/guilds/$guild/users/$user/avatars/$hash.${image_format(hash)}?size=1024"
+    }
+    avatar_url(event.message.author)
+}
+
+priv fn image_format(hash: str) -> str { if hash.starts_with("a_") { "gif" } else { "png" } }
+
+pub fn embed_image(url: str) -> Option<bloodcord.EmbedImage> { .Some(bloodcord.EmbedImage { url: url.clone() }) }
+
+pub fn send_dm(user: bloodcord.UserId, message: bloodcord.MessageCreate) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let channel = bloodcord.create_dm(bloodcord.PrivateChannelCreate { recipient_id: .Some(user) })?
+    let _ = bloodcord.create_message(channel.id, message)?
+}

@@ -1,0 +1,50 @@
+namespace sherp
+
+@derive(bloodcord.Options)
+priv struct Couple { first_user: bloodcord.User, second_user: bloodcord.User }
+
+priv const SHIP: bloodcord.Command<Couple> = bloodcord.Command {
+    name: "ship",
+    description: "Calculates the compatibility between two people",
+    options: Couple.options(first_user: .{ description: "…" }, second_user: .{ description: "…" }),
+}
+
+@derive(std.Json)
+pub struct Slogan { pub message: str, pub image: str }
+
+pub struct Slogans { pub by_threshold: Map<str, Slogan> }
+
+pub fn Slogans.load() -> Slogans needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    Slogans { by_threshold: read_json<Map<str, Slogan>>("data/ship-thresholds.json")? }
+}
+
+priv fn Slogans.pick(x: Slogans, compatibility: u64) -> Slogan {
+    for (threshold, slogan) in x.by_threshold.entries() {
+        if compatibility >= (std.num.parse_u64(threshold) ?? std.u64.MAX) { return slogan.clone() }
+    }
+    Slogan { message: "", image: "" }
+}
+
+pub fn add_ship(mut bot: bloodcord.Commands, slogans: Slogans) needs { bloodcord.Rest } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    bot.route(SHIP) { slash => ship(slash, slogans)? }?
+}
+
+priv fn ship(command: bloodcord.SlashCommand<Couple>, slogans: Slogans) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let first = command.options.first_user
+    let second = command.options.second_user
+    if first.id == second.id { return command.interaction.reply_privately("No narcissism allowed.")? }
+    let compatibility = (first.id.value % 101 + second.id.value % 101) % 101
+    let slogan = slogans.pick(compatibility)
+    let embed = bloodcord.Embed {
+        title: "${resolved_name(command.interaction, first)} and ${resolved_name(command.interaction, second)} are $compatibility% compatible!",
+        description: slogan.message,
+        thumbnail: embed_image(slogan.image),
+    }
+    command.interaction.respond(bloodcord.MessageCreate { embeds: [embed] })?
+}
+
+priv fn resolved_name(interaction: bloodcord.Interaction, user: bloodcord.User) -> str {
+    let nick: Option<str> = .None
+    if interaction.data is .ApplicationCommand(data) && data.resolved.members.get_view("${user.id}") is .Some(member) { nick = member.nick.clone() }
+    display_name(user, nick)
+}

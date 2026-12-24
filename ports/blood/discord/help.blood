@@ -1,0 +1,17 @@
+namespace sherp
+
+pub fn answer_help(mut request: Request, message: str, commands: Vec<SharedCommand>) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let words = std.text.split_whitespace(message)
+    if words.len() < 2 { return }
+    request.send(bloodcord.MessageCreate {
+        content: help_text(words[1], commands),
+        allowed_mentions: .Some(bloodcord.AllowedMentions {}),
+    })?
+}
+
+pub fn help_text(name: str, commands: Vec<SharedCommand>) -> str {
+    match find_command(commands, name) {
+        .Some(command) => "**?$name**: ${command.description}",
+        .None => "There's no command called \"$name\".",
+    }
+}

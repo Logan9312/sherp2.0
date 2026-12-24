@@ -1,0 +1,13 @@
+namespace sherp
+
+test "messages and names are remembered before the bot handles an event" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, MembersInMemory, MessagesInMemory, InOrder, FakeGateway([
+        ("MESSAGE_CREATE", message_json(20, "secret")),
+        ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#),
+    ]) } {
+        let sink = std.sync.Channel.new<bloodcord.Event>(0)
+        defer std.sync.Channel.release(move sink)
+        bloodcord.Gateway.listen([], sink)?
+        assert RecentMessages.take_deleted(bloodcord.MessageId { value: 20 }).map({ move found => found.message.content.clone() }) == .Some("secret")
+    }
+}

@@ -1,0 +1,124 @@
+namespace sherp
+
+priv const DM_HINT_SECONDS: i64 = 15
+
+priv fn escape_markdown(name: str) -> str {
+    let escaped = name.replace("\\", "\\\\")
+    for symbol in ["*", "_", "~", "`", "|"] { escaped = escaped.replace(symbol, "\\$symbol") }
+    escaped
+}
+
+@derive(Copy, Eq, std.Show)
+priv enum View { Top, Position }
+
+priv fn leaderboard_command(board: BoardKind, view: View) -> SharedCommand {
+    let (name, description) = match (board, view) {
+        (.OnPhone, .Top) => ("leaderboard", "Show the top 10 of the OnPhone leaderboard."),
+        (.OnPhone, .Position) => ("position", "Privately show your place on the OnPhone leaderboard."),
+        (.Ban, .Top) => ("wosleaderboard", "Show the top 10 of the wall of shame leaderboard."),
+        (.Ban, .Position) => ("wosposition", "Privately show your place on the wall of shame leaderboard."),
+    }
+    SharedCommand { name, description, audience: .ConfiguredServers }
+}
+
+pub shareable service Leaderboards {
+    fn add(mut on: SharedCommands) fails { bloodcord.ApiError };
+}
+
+pub layer SavedLeaderboards(boards: Vec<Board>): Leaderboards needs { bloodcord.Rest, Scores, Members, std.tasks.Tasks, std.Log } {
+    fn add(mut on: SharedCommands) fails { bloodcord.ApiError } {
+        for board in boards {
+            on.route(leaderboard_command(board.kind, .Top)) { mut request => show_leaderboard(mut request, board, .Top)? }
+            on.route(leaderboard_command(board.kind, .Position)) { mut request => show_leaderboard(mut request, board, .Position)? }
+        }
+    }
+}
+
+pub layer NoLeaderboards: Leaderboards {
+    fn add(mut _on: SharedCommands) { () }
+}
+
+priv fn refuse_leaderboard(mut request: Request) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let reason = if request.guild() is .None { "Leaderboards only work in a server." } else { "The leaderboard is unavailable." }
+    request.send_privately(bloodcord.MessageCreate { content: reason })?
+}
+
+pub fn show_leaderboard(mut request: Request, board: Board, view: View)
+    needs { bloodcord.Rest, Scores, Members, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
+    let .Some(guild) = request.guild() else { return refuse_leaderboard(mut request)? }
+    let .Some(found) = load_scores(board, guild) else { return refuse_leaderboard(mut request)? }
+    let .Some(user) = request.user() else { return }
+    match view {
+        .Top => request.send(bloodcord.MessageCreate { embeds: [top_embed(board, guild, found)] })?,
+        .Position => {
+            let message = bloodcord.MessageCreate { embeds: [position_embed(board, guild, found, user.id)] }
+            if request.is_slash() { request.send_privately(message)? } else { send_position_dm(request, user.id, message, board.kind)? }
+        },
+    }
+}
+
+priv fn load_scores(board: Board, guild: bloodcord.GuildId) -> Option<Vec<Score>> needs { Scores, std.Log } {
+    try { .Some(Scores.scores(board.kind, guild)?) } catch {
+        err => {
+            std.Log.error("couldn't read the leaderboard: $err")
+            .None
+        },
+    }
+}
+
+priv fn send_position_dm(request: Request, user: bloodcord.UserId, message: bloodcord.MessageCreate, board: BoardKind)
+    needs { bloodcord.Rest, std.tasks.Tasks } fails { bloodcord.ApiError } {
+    try { send_dm(user, message)? } catch {
+        bloodcord.ApiError.Refused { status: 403, .. } => {
+            let .Message(event) = request.source else { return }
+            let hint = event.message.respond(bloodcord.MessageCreate {
+                content: "I couldn't DM you. Use `/${leaderboard_command(board, .Position).name}` to see your position privately.",
+                allowed_mentions: .Some(bloodcord.AllowedMentions {}),
+            })?
+            let _ = try std.tasks.sleep(std.time.seconds(DM_HINT_SECONDS))
+            bloodcord.delete_message(hint.channel_id, hint.id)?
+        },
+        err => fail err,
+    }
+}
+
+priv fn score_line(guild: bloodcord.GuildId, entry: Ranked, me: Option<bloodcord.UserId>) -> str needs { Members } {
+    let name = match Members.name(guild, entry.user) {
+        .Some(found) => escape_markdown(found),
+        .None => "<@${entry.user}>",
+    }
+    if me == .Some(entry.user) {
+        "**${entry.rank}. $name — ${points_text(entry.points)}** ← you"
+    } else {
+        "**${entry.rank}.** $name — ${points_text(entry.points)}"
+    }
+}
+
+priv fn scores_embed(board: Board, title: str, header: str, lines: Vec<str>) -> bloodcord.Embed {
+    let body = if lines.is_empty() { "No scores yet." } else { std.text.join(lines, "\n") }
+    bloodcord.Embed {
+        title: title.clone(),
+        color: .Some(board.color),
+        description: "$header\n\n$body",
+        footer: .Some(bloodcord.EmbedFooter {
+            text: "Reacting costs 1 · reactors get +2 if the message makes the ${board.label} · its author gets 1 per reaction",
+        }),
+    }
+}
+
+pub fn top_embed(board: Board, guild: bloodcord.GuildId, scores: Vec<Score>) -> bloodcord.Embed needs { Members } {
+    let ranked = rank_scores(scores, .None)
+    let lines = [score_line(guild, ranked[i], .None) for i in 0..std.num.min(ranked.len(), 10)]
+    scores_embed(board, board.title, "${board.emoji.text()} **Top 10**", lines)
+}
+
+pub fn position_embed(board: Board, guild: bloodcord.GuildId, scores: Vec<Score>, user: bloodcord.UserId) -> bloodcord.Embed needs { Members } {
+    let ranked = rank_scores(scores, .Some(user))
+    let mine: u64 = 0
+    for i in 0..ranked.len() { if ranked[i].user == user { mine = i } }
+    let first = if mine > 5 { mine - 5 } else { 0 }
+    let lines = [score_line(guild, ranked[i], .Some(user)) for i in first..std.num.min(ranked.len(), mine + 6)]
+    let place = ranked[mine]
+    let header = "${board.emoji.text()} You are **#${place.rank}** of ${ranked.len()} with **${points_text(place.points)}**."
+    scores_embed(board, "Your ${board.title} Position", header, lines)
+}

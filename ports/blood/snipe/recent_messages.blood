@@ -1,0 +1,42 @@
+namespace sherp
+
+priv const MOST_MESSAGES: u64 = 1000
+
+priv struct Messages {
+    recent: Map<bloodcord.MessageId, bloodcord.MessageCreateEvent> = Map.new<bloodcord.MessageId, bloodcord.MessageCreateEvent>(),
+    deleted: Map<bloodcord.MessageId, bloodcord.MessageCreateEvent> = Map.new<bloodcord.MessageId, bloodcord.MessageCreateEvent>(),
+}
+
+pub shareable service RecentMessages {
+    fn observe(event: bloodcord.Event);
+    fn take_deleted(message: bloodcord.MessageId) -> Option<bloodcord.MessageCreateEvent>;
+    fn count() -> u64;
+}
+
+pub layer MessagesInMemory: RecentMessages {
+    let kept: std.sync.Shared<std.sync.Mutex<Messages>> = std.sync.Shared.new_mutex<Messages>(Messages {})
+
+    fn observe(event: bloodcord.Event) { std.sync.Shared.with_mutex(kept) { mut messages => messages.remember(event) } }
+
+    fn take_deleted(message: bloodcord.MessageId) -> Option<bloodcord.MessageCreateEvent> {
+        std.sync.Shared.with_mutex(kept) { mut messages => messages.deleted.remove(message) }
+    }
+
+    fn count() -> u64 { std.sync.Shared.with_mutex(kept) { mut messages => messages.recent.len() } }
+}
+
+priv fn Messages.remember(mut x: Messages, event: bloodcord.Event) {
+    match event {
+        .MessageCreate(created) => {
+            x.recent.insert(created.message.id, created.clone())
+            if x.recent.len() > MOST_MESSAGES {
+                let oldest = x.recent.keys_view()[0]
+                let _ = x.recent.shift_remove(oldest)
+            }
+        },
+        .MessageUpdate(edited) => if x.recent.contains(edited.message.id) { x.recent.insert(edited.message.id, edited.clone()) },
+        .MessageDelete(deleted) => if x.recent.shift_remove(deleted.id) is .Some(message) { x.deleted.insert(deleted.id, message.clone()) },
+        .MessageDeleteBulk(deleted) => for id in deleted.ids { let _ = x.recent.shift_remove(id) },
+        _ => (),
+    }
+}

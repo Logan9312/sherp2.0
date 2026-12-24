@@ -1,0 +1,11 @@
+namespace sherp
+
+pub fn read_json<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<T>(std.sys.Fs.read_text(path)?)?
+}
+
+pub fn choose(options: Vec<str>) -> str needs { std.sys.Random } {
+    if options.is_empty() { return "" }
+    let pick = try { std.rand.below(std.rand.Bound(options.len()))? } catch { std.os.Errno { .. } => 0 }
+    options[pick].clone()
+}

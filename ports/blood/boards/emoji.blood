@@ -1,0 +1,48 @@
+namespace sherp
+
+@derive(std.Show)
+pub enum Emoji {
+    Custom { id: bloodcord.EmojiId, name: str, animated: bool },
+    Unicode(str),
+}
+
+impl std.Eq for Emoji {
+    fn eq(a: Emoji, b: Emoji) -> bool {
+        match a {
+            .Custom { id, .. } => b.custom_id() == .Some(id),
+            .Unicode(text) => b is .Unicode(other) && text == other,
+        }
+    }
+}
+
+pub fn Emoji.custom_id(x: Emoji) -> Option<bloodcord.EmojiId> {
+    match x { .Custom { id, .. } => .Some(id), .Unicode(_) => .None }
+}
+
+pub fn Emoji.received(emoji: bloodcord.PartialEmoji) -> Emoji {
+    let name = emoji.name.clone() ?? ""
+    match emoji.id {
+        .Some(id) => .Custom { id, name, animated: emoji.animated == .Some(true) },
+        .None => .Unicode(name),
+    }
+}
+
+pub fn Emoji.parse(text: str) -> Emoji {
+    let parts = text.split(":")
+    if parts.len() != 3 || !parts[2].ends_with(">") || parts[0] != "<" && parts[0] != "<a" { return .Unicode(text.clone()) }
+    let digits = parts[2]
+    let parsed: Option<u64> = try std.num.parse_u64(digits[..digits.len() - 1])
+    let .Some(id) = parsed else { return .Unicode(text.clone()) }
+    .Custom { id: bloodcord.EmojiId { value: id }, name: parts[1].clone(), animated: parts[0] == "<a" }
+}
+
+pub fn Emoji.text(x: Emoji) -> str {
+    match x {
+        .Custom { id, name, animated } => if animated { "<a:$name:$id>" } else { "<:$name:$id>" },
+        .Unicode(text) => text.clone(),
+    }
+}
+
+pub fn Emoji.route(x: Emoji) -> str {
+    match x { .Custom { id, name, .. } => "$name:$id", .Unicode(text) => text.clone() }
+}

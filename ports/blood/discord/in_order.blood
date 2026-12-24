@@ -1,0 +1,42 @@
+namespace sherp
+
+priv const ORDERED_EVENTS: [str; 11] = [
+    "READY", "MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE", "MESSAGE_DELETE_BULK",
+    "GUILD_CREATE", "GUILD_DELETE", "GUILD_MEMBERS_CHUNK", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE", "GUILD_MEMBER_UPDATE",
+]
+
+/// Bloodcord handles events at the same time, so anything that depends on their order happens here first.
+pub layer InOrder: bloodcord.Gateway needs { bloodcord.Gateway, Members, RecentMessages, std.tasks.Tasks } {
+    fn listen(handled_events: Vec<str>, sink: std.sync.Channel<bloodcord.Event>) fails { bloodcord.GatewayError } {
+        let wanted = handled_events.clone()
+        for name in ORDERED_EVENTS { if !wanted.contains(name) { wanted.push(name.clone()) } }
+        let arriving = std.sync.Channel.new<bloodcord.Event>(0)
+        defer std.sync.Channel.release(move arriving)
+        scope {
+            let listening = fork {
+                defer std.sync.Channel.close(arriving)
+                bloodcord.Gateway.listen(wanted, arriving)?
+            }
+            pass_on(arriving, sink)
+            match std.tasks.Task.join(move listening) {
+                .Ok(_) => (),
+                .Err(err) => fail err,
+            }
+        }
+    }
+
+    fn send_command(command: bloodcord.GatewayCommand) { bloodcord.Gateway.send_command(command) }
+}
+
+priv fn pass_on(arriving: std.sync.Channel<bloodcord.Event>, sink: std.sync.Channel<bloodcord.Event>)
+    needs { bloodcord.Gateway, Members, RecentMessages } {
+    loop {
+        let event = try { arriving.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        Members.observe(event)
+        RecentMessages.observe(event)
+        if event is .GuildCreate(created) {
+            bloodcord.Gateway.send_command(.RequestGuildMembers(bloodcord.GuildMembersRequest { guild_id: created.guild.id, query: .Some("") }))
+        }
+        let _ = sink.try_send(move event)
+    }
+}

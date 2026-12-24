@@ -1,0 +1,133 @@
+namespace sherp
+
+priv const GUILD: bloodcord.GuildId = bloodcord.GuildId { value: 3 }
+priv const DISCORD_ERROR: str = "refuse"
+
+@derive(Eq, std.Show)
+priv struct Call { method: bloodcord.Method, path: str, body: str }
+
+priv layer FakeDiscord(calls: std.sync.Channel<Call>, replies: Map<str, str>): bloodcord.Rest {
+    fn send(request: bloodcord.Request) -> str fails { bloodcord.ApiError } {
+        let _ = calls.try_send(Call { method: request.method, path: request.path.clone(), body: request.body.clone() ?? "" })
+        let reply = replies.lookup("${request.method} ${request.path}") ?? ""
+        if reply == DISCORD_ERROR { fail .Refused { status: 403, code: 50007, message: "Cannot send messages to this user" } }
+        reply
+    }
+}
+
+priv layer FakeGateway(events: Vec<(str, str)>): bloodcord.Gateway {
+    fn listen(_handled_events: Vec<str>, sink: std.sync.Channel<bloodcord.Event>) fails { bloodcord.GatewayError } {
+        for (name, json) in events { let _ = sink.try_send(bloodcord.Event.from_dispatch(name, json)) }
+    }
+    fn send_command(_command: bloodcord.GatewayCommand) { () }
+}
+
+priv layer NoDownloads: Downloads {
+    fn fetch(url: str) -> Vec<u8> fails { DownloadFailed } { fail DownloadFailed { detail: "offline: $url" } }
+}
+
+priv layer NoCourses: Courses {
+    fn reply(detail: CourseDetail, department: str, course: str) -> str { Catalog { courses: Map.new<str, Map<str, Course>>() }.reply(detail, department, course) }
+}
+
+priv fn person(id: u64, name: str) -> str {
+    "{\"id\":\"$id\",\"username\":\"$name\",\"discriminator\":\"0\",\"global_name\":null,\"avatar\":null}"
+}
+
+priv fn message_json(id: u64, content: str, extra: str = "") -> str {
+    "{\"id\":\"$id\",\"channel_id\":\"2\",\"type\":0,\"content\":${std.json.encode(content)},\"timestamp\":\"2026-01-01T00:00:00Z\",\"edited_timestamp\":null,\"author\":${person(5, "ada")},\"mentions\":[],\"mention_roles\":[],\"mention_everyone\":false,\"tts\":false,\"pinned\":false,\"attachments\":[],\"embeds\":[],\"components\":[]$extra}"
+}
+
+priv fn star(user: u64, message: u64) -> str {
+    "{\"user_id\":\"$user\",\"channel_id\":\"2\",\"message_id\":\"$message\",\"guild_id\":\"3\",\"member\":{\"user\":${person(user, "fan")},\"roles\":[],\"avatar\":null,\"banner\":null,\"communication_disabled_until\":null,\"nick\":null,\"premium_since\":null},\"emoji\":{\"id\":null,\"name\":\"⭐\"},\"burst\":false,\"type\":0}"
+}
+
+priv fn starred(message: u64, count: u64) -> str {
+    message_json(message, "look at this", ",\"reactions\":[{\"emoji\":{\"id\":null,\"name\":\"⭐\"},\"count\":$count,\"count_details\":{\"burst\":0,\"normal\":$count},\"burst_colors\":[],\"me_burst\":false,\"me\":false}]")
+}
+
+priv fn slash(data: str) -> str {
+    "{\"id\":\"1\",\"application_id\":\"9\",\"type\":2,\"token\":\"t\",\"guild_id\":\"3\",\"channel_id\":\"2\",\"data\":$data,\"member\":{\"user\":${person(5, "ada")},\"roles\":[],\"avatar\":null,\"banner\":null,\"communication_disabled_until\":null,\"nick\":null,\"premium_since\":null}}"
+}
+
+priv fn test_settings() -> Settings {
+    Settings {
+        guilds: [GUILD],
+        snipe_seconds: SnipeSeconds(10.0),
+        database: "",
+        starboard: Board { emoji: .Unicode("⭐"), threshold: 2, channel: bloodcord.ChannelId { value: 80 }, ..starboard() },
+        wall_of_shame: wall_of_shame(),
+    }
+}
+
+priv fn test_content() -> Content {
+    let fixed = Map.new<str, str>()
+    fixed.insert("?hello", "world")
+    let photo = Photo { title: "Java", description: "Kotlin?", image: "https://example.com/java.jpg" }
+    Content {
+        replies: Replies { fixed, pastas: ["pasta!"] },
+        kattis: Kattis { book: "book", by_difficulty: [["one"], ["two"], ["three"], ["four"]], by_category: Map.new<str, Vec<str>>() },
+        slogans: Slogans { by_threshold: Map.new<str, Slogan>() },
+        photos: Photos { bbq23: photo.clone(), bbq24: photo.clone(), bbq25: photo.clone(), bbq26: photo.clone(), beach: photo.clone(), java: photo },
+        eight_ball: EightBall { options: ["Yes."] },
+    }
+}
+
+priv fn play(events: Vec<(str, str)>, replies: Map<str, str>) -> Vec<Call>
+    needs { Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.GatewayError } {
+    let calls = std.sync.Channel.new<Call>(0)
+    defer std.sync.Channel.release(move calls)
+    provide {
+        FakeDiscord(calls, replies), FakeGateway(events), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,
+        NoLeaderboards, NoCourses, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), content: test_content() }),
+    } {
+        bloodcord.run()?
+    }
+    drained(calls)
+}
+
+priv fn drained(calls: std.sync.Channel<Call>) -> Vec<Call> {
+    let found: Vec<Call> = []
+    let _ = calls.drain(mut found)
+    found
+}
+
+priv fn no_replies() -> Map<str, str> { Map.new<str, str>() }
+
+test "a message command gets its reply" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        let calls = play([("MESSAGE_CREATE", message_json(20, " ?HELLO "))], no_replies())?
+        assert calls == [Call { method: .Post, path: "/channels/2/messages", body: r#"{"content":"world"}"# }]
+    }
+}
+
+test "slash commands answer the interaction" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        for (data, body) in [
+            (r#"{"id":"1","name":"hello","type":1}"#, r#"{"type":4,"data":{"content":"world"}}"#),
+            (r#"{"id":"1","name":"kattis","type":1,"options":[{"name":"problem","type":1,"options":[{"name":"difficulty","type":4,"value":2}]}]}"#, r#"{"type":4,"data":{"content":"https://open.kattis.com/problems/three"}}"#),
+            (r#"{"id":"1","name":"course","type":1,"options":[{"name":"prereq","type":1,"options":[{"name":"department","type":3,"value":" cmput "},{"name":"course","type":3,"value":"174"}]}]}"#, r#"{"type":4,"data":{"content":"Could not find **CMPUT**"}}"#),
+            (r#"{"id":"1","name":"8ball","type":1}"#, r#"{"type":4,"data":{"content":"Yes."}}"#),
+        ] {
+            let calls = play([("INTERACTION_CREATE", slash(data))], no_replies())?
+            assert calls == [Call { method: .Post, path: "/interactions/1/t/callback", body: body.clone() }]
+        }
+    }
+}
+
+test "a command after ? runs once, and other words don't" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        for (message, answer) in [
+            ("?8ball will it pass", "Yes."),
+            ("?help snipe", "**?snipe**: Show recently deleted messages."),
+            ("?help <@5>", "There's no command called \\\"<@5>\\\"."),
+        ] {
+            let calls = play([("MESSAGE_CREATE", message_json(20, message))], no_replies())?
+            assert calls.len() == 1
+            assert calls[0].body.contains(answer)
+        }
+        for message in ["? 8ball", "8ball", "?help", "?leaderboard", "?8balls"] {
+            assert play([("MESSAGE_CREATE", message_json(20, message))], no_replies())? == []
+        }
+    }
+}

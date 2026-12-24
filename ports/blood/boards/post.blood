@@ -1,0 +1,74 @@
+namespace sherp
+
+priv fn image_url(message: bloodcord.Message) -> Option<str> {
+    for attachment in message.attachments {
+        let path = attachment.url.split("?")[0].clone()
+        for extension in [".png", ".jpeg", ".jpg", ".gif", ".webp"] { if path.ends_with(extension) { return .Some(attachment.url.clone()) } }
+    }
+    .None
+}
+
+priv fn jump_button(label: str, guild: bloodcord.GuildId, channel: bloodcord.ChannelId, message: bloodcord.MessageId) -> bloodcord.Component {
+    .Button(bloodcord.Button { style: .Link, label: label.clone(), url: .Some("https://discord.com/channels/$guild/$channel/$message") })
+}
+
+priv fn replied_message(source: bloodcord.Message, channel: bloodcord.ChannelId, id: bloodcord.MessageId) -> Option<bloodcord.Message> needs { bloodcord.Rest, std.Log } {
+    if source.referenced_message is .Some(reply) { return .Some(reply.clone()) }
+    try { .Some(bloodcord.get_message(channel, id)?) } catch {
+        err => {
+            std.Log.warn("couldn't read a replied-to message: $err")
+            .None
+        },
+    }
+}
+
+priv fn create_post(board: Board, guild: bloodcord.GuildId, source: bloodcord.Message, emoji: Emoji, title: str) -> Post
+    needs { bloodcord.Rest, std.Log } fails { bloodcord.ApiError } {
+    let main = bloodcord.Embed {
+        description: source.content.clone(),
+        color: .Some(board.color),
+        author: .Some(bloodcord.EmbedAuthor { name: display_name(source.author, .None), icon_url: avatar_url(source.author) }),
+        image: if image_url(source) is .Some(url) { embed_image(url) } else { .None },
+    }
+    let extra: Vec<bloodcord.Embed> = []
+    let buttons: Vec<bloodcord.Component> = [jump_button("Jump", guild, source.channel_id, source.id)]
+    if source.type is .Reply && source.message_reference is .Some(reference) && reference.message_id is .Some(replied) {
+        let channel = reference.channel_id ?? source.channel_id
+        buttons.push(jump_button("Context", reference.guild_id ?? guild, channel, replied))
+        if replied_message(source, channel, replied) is .Some(reply) {
+            if image_url(reply) is .Some(url) {
+                extra.push(bloodcord.Embed {
+                    title: "Reply to this message:",
+                    description: reply.content.clone(),
+                    color: .Some(board.color),
+                    image: embed_image(url),
+                })
+            } else if reply.content != "" {
+                main.fields.push(bloodcord.EmbedField { name: "Reply to the message:", value: reply.content.clone() })
+            }
+        }
+    }
+    let embeds: Vec<bloodcord.Embed> = [main]
+    embeds.append_move(extra)
+    let message = bloodcord.MessageCreate {
+        content: title.clone(),
+        embeds,
+        components: [.ActionRow(bloodcord.ActionRow { components: buttons })],
+    }
+    let posted = try { bloodcord.create_message(board.channel, message)? } catch {
+        err => {
+            std.Log.error("couldn't post to the ${board.label}: $err")
+            message.embeds.push(petition(board))
+            bloodcord.create_message(source.channel_id, message)?
+        },
+    }
+    Post { id: posted.id, channel: posted.channel_id, emoji: emoji.text() }
+}
+
+priv fn petition(board: Board) -> bloodcord.Embed {
+    bloodcord.Embed {
+        description: "I would love to ${board.label.replace(" ", "-")} your message but I don't have access to that channel. Please ${board.emoji.text()} my petition",
+        color: .Some(0xf1c40f),
+        image: embed_image("https://media1.tenor.com/m/zdkG7NnnREoAAAAd/propaganda.gif"),
+    }
+}
