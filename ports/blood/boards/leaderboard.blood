@@ -71,9 +71,8 @@ priv fn send_position_dm(request: Request, user: bloodcord.UserId, message: bloo
     try { send_dm(user, message)? } catch {
         bloodcord.ApiError.Refused { status: 403, .. } => {
             let .Message(event) = request.source else { return }
-            let hint = bloodcord.create_message(event.message.channel_id, bloodcord.MessageCreate {
+            let hint = event.message.respond(bloodcord.MessageCreate {
                 content: "I couldn't DM you. Use `/${leaderboard_command(board, .Position).name}` to see your position privately.",
-                message_reference: .Some(reply_to(event.message)),
                 allowed_mentions: .Some(bloodcord.AllowedMentions {}),
             })?
             let _ = try std.tasks.sleep(std.time.seconds(DM_HINT_SECONDS))

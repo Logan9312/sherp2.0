@@ -40,8 +40,8 @@ priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sq
 
 priv fn run(sherp: Sherp)
     needs { bloodcord.Host, bloodcord.Gateway, BoardNeeds, Leaderboards, Courses, RecentMessages, Snipes, Downloads }
-    fails { bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
+    fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
     let ready = sherp.clone()
     provide { Bot(sherp) } { ready.published = sherp.sorted_commands()? }
-    provide { Bot(ready) } { bloodcord.run()? }
+    provide { Bot(ready) } { bloodcord.run_until_stopped()? }
 }

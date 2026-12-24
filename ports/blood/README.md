@@ -1,7 +1,7 @@
 # Sherpbot in Blood
 
 Built on [Bloodcord](https://github.com/Logan9312/Bloodcord). Run from the
-repository root with Blood 0.0.20 and Clang 16 or later.
+repository root with Blood 0.0.22 and Clang 16 or later.
 
 ```sh
 (cd ports/blood && ./sqlite/fetch.sh && blood pkg fetch && blood build sherp.main --opt 3 --lto full -o ../bin/sherp-blood)
@@ -28,7 +28,8 @@ Unlike the Python bot, `?help` answers in one line, `?` commands don't fold
 unusual Unicode letters or spaces, and the leaderboard commands don't exist when
 the board database can't be opened. Messages from age-restricted channels can
 reach the boards. Board events take turns through one lock, which doesn't keep
-the order of events that arrive together.
+the order of events that arrive together. Ctrl+C or `SIGTERM` lets running commands
+finish and closes the board database.
 
 Run the tests with `blood test` in `ports/blood`.
 

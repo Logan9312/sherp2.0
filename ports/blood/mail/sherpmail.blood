@@ -40,7 +40,6 @@ pub fn forward_sherp_reply(event: bloodcord.MessageCreateEvent) needs { bloodcor
     let message = event.message
     if event.guild_id is .Some(_) || message.author.id != SHERP { return }
     let receipt = bloodcord.MessageCreate {
-        message_reference: .Some(reply_to(message)),
         allowed_mentions: .Some(bloodcord.AllowedMentions {}),
     }
     try {
@@ -53,7 +52,7 @@ pub fn forward_sherp_reply(event: bloodcord.MessageCreateEvent) needs { bloodcor
             receipt.content = MAIL_ERROR
         },
     }
-    let _ = bloodcord.create_message(message.channel_id, receipt)?
+    let _ = message.respond(receipt)?
 }
 
 priv fn mail_embed(title: str, message: str, footer: str, color: i64) -> bloodcord.Embed {

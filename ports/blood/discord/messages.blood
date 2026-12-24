@@ -32,10 +32,6 @@ priv fn image_format(hash: str) -> str { if hash.starts_with("a_") { "gif" } els
 
 pub fn embed_image(url: str) -> Option<bloodcord.EmbedImage> { .Some(bloodcord.EmbedImage { url: url.clone() }) }
 
-pub fn reply_to(message: bloodcord.Message) -> bloodcord.MessageReference {
-    bloodcord.MessageReference { message_id: .Some(message.id), channel_id: .Some(message.channel_id) }
-}
-
 pub fn send_dm(user: bloodcord.UserId, message: bloodcord.MessageCreate) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
     let channel = bloodcord.create_dm(bloodcord.PrivateChannelCreate { recipient_id: .Some(user) })?
     let _ = bloodcord.create_message(channel.id, message)?
