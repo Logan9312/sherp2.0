@@ -26,7 +26,9 @@ features share, such as commands that work as both `?name` and `/name`.
 
 Unlike the Python bot, `?help` answers in one line, `?` commands don't fold
 unusual Unicode letters or spaces, and the leaderboard commands don't exist when
-the board database can't be opened.
+the board database can't be opened. Messages from age-restricted channels can
+reach the boards. Board events take turns through one lock, which doesn't keep
+the order of events that arrive together.
 
 Run the tests with `blood test` in `ports/blood`.
 

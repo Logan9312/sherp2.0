@@ -51,12 +51,13 @@ priv fn slash(data: str) -> str {
 }
 
 priv fn test_settings() -> Settings {
-    let settings = Settings.default()
-    settings.guilds = [GUILD]
-    settings.starboard.emoji = .Unicode("⭐")
-    settings.starboard.threshold = 2
-    settings.starboard.channel = bloodcord.ChannelId { value: 80 }
-    settings
+    Settings {
+        guilds: [GUILD],
+        snipe_seconds: SnipeSeconds(10.0),
+        database: "",
+        starboard: Board { emoji: .Unicode("⭐"), threshold: 2, channel: bloodcord.ChannelId { value: 80 }, ..starboard() },
+        wall_of_shame: wall_of_shame(),
+    }
 }
 
 priv fn test_content() -> Content {
@@ -76,16 +77,11 @@ priv fn play(events: Vec<(str, str)>, replies: Map<str, str>) -> Vec<Call>
     needs { Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.GatewayError } {
     let calls = std.sync.Channel.new<Call>(0)
     defer std.sync.Channel.release(move calls)
-    let boards = std.sync.Channel.new<BoardEvent>(0)
-    defer std.sync.Channel.release(move boards)
-    provide { FakeDiscord(calls, replies), FakeGateway(events), MembersInMemory, MessagesInMemory, NoLeaderboards, NoCourses, RecentSnipes, NoDownloads } {
-        provide { bloodcord.Cached } {
-            provide { InOrder(boards), Bot(Sherp { settings: test_settings(), content: test_content() }) } {
-                bloodcord.run()?
-                std.sync.Channel.close(boards)
-                work_boards(boards, test_settings().boards())
-            }
-        }
+    provide {
+        FakeDiscord(calls, replies), FakeGateway(events), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,
+        NoLeaderboards, NoCourses, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), content: test_content() }),
+    } {
+        bloodcord.run()?
     }
     drained(calls)
 }

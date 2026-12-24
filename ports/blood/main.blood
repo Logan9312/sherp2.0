@@ -1,9 +1,7 @@
 namespace sherp
 
-priv const SIGNAL_CHECK_NS: u64 = 200_000_000
-
 pub fn main() fails {
-    BenchError, MissingToken, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error,
+    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, sqlite.Error,
     bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     provide { bloodcord.Host, sqlite.Native } {
@@ -12,44 +10,21 @@ pub fn main() fails {
     }
 }
 
-priv fn read_env(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
-    if std.sys.Env.var(name) is .Some(value) { return value.clone() }
-    let file = try { std.sys.Fs.read_text(".env")? } catch { _ => return "" }
-    env_file_value(file, name)
-}
-
-pub fn env_file_value(file: str, name: str) -> str {
-    for line in file.lines() {
-        let entry = std.text.split_once(line, "=") ?? continue
-        let key = std.text.strip_prefix(entry.before.trim(), "export ") ?? entry.before
-        if key.trim() == name { return std.text.trim_matches(entry.after.trim(), "\"'") }
-    }
-    ""
-}
-
-@derive(Copy)
-pub struct MissingToken {}
-
 priv fn start() needs { bloodcord.Host, sqlite.Native } fails {
-    std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, MissingToken, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
+    std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
-    let token = read_env("BOT_TOKEN")
-    if token == "" { fail MissingToken {} }
-    let config = bloodcord.Config { token, intents: [.GuildMembers, .MessageContent] }
-    let boards = std.sync.Channel.new<BoardEvent>(0)
-    defer std.sync.Channel.release(move boards)
-    provide { MembersInMemory, MessagesInMemory, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, bloodcord.Live(config) } {
-        provide { bloodcord.Cached } {
-            provide { InOrder(boards) } {
-                match move open_saved_boards(sherp.settings.database) {
-                    .Some(database) => {
-                        defer close_database(move database)
-                        provide { Sqlite(database), SqliteScores(database), SavedLeaderboards(sherp.settings.boards()) } { connect(sherp, boards)? }
-                    },
-                    .None => provide { PostsInMemory, NoLeaderboards } { connect(sherp, boards)? },
-                }
-            }
+    let config = bloodcord.Config { token: load_token()?, intents: [.GuildMembers, .MessageContent] }
+    provide {
+        bloodcord.Live(config), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,
+        CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads,
+    } {
+        match move open_saved_boards(sherp.settings.database) {
+            .Some(database) => {
+                defer close_database(move database)
+                provide { Sqlite(database), SqliteScores(database), SavedLeaderboards(sherp.settings.boards()) } { run(sherp)? }
+            },
+            .None => provide { PostsInMemory, NoLeaderboards } { run(sherp)? },
         }
     }
 }
@@ -63,43 +38,10 @@ priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sq
     }
 }
 
-bundle ConnectedNeeds = { bloodcord.Host, bloodcord.Rest, bloodcord.Gateway, bloodcord.Cache, Store, Leaderboards, Courses, Members, RecentMessages, Snipes, Downloads }
-
-priv fn connect(sherp: Sherp, boards: std.sync.Channel<BoardEvent>)
-    needs { ConnectedNeeds } fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
+priv fn run(sherp: Sherp)
+    needs { bloodcord.Host, bloodcord.Gateway, BoardNeeds, Leaderboards, Courses, RecentMessages, Snipes, Downloads }
+    fails { bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
     let ready = sherp.clone()
     provide { Bot(sherp) } { ready.published = sherp.sorted_commands()? }
-    provide { Bot(ready) } { serve(ready.settings, boards)? }
-}
-
-priv fn serve(settings: Settings, boards: std.sync.Channel<BoardEvent>)
-    needs { bloodcord.Rest, bloodcord.Gateway, bloodcord.Handler, bloodcord.Cache, Store, Members, std.sys.Signals, std.tasks.Tasks, std.Log }
-    fails { std.sys.IoError, bloodcord.GatewayError } {
-    let stop_signals = std.sys.Signals.open([.Int, .Term])?
-    defer std.sys.Signals.close(move stop_signals)?
-    scope {
-        let board_worker = fork { work_boards(boards, settings.boards()) }
-        let ended = try run_until_signal(stop_signals)
-        std.sync.Channel.close(boards)
-        std.tasks.Task.join_ok(move board_worker)
-        ended?
-    }
-}
-
-priv fn run_until_signal(signals: std.sys.SignalWatcher)
-    needs { bloodcord.Gateway, bloodcord.Handler, std.sys.Signals, std.tasks.Tasks, std.Log } fails { bloodcord.GatewayError } {
-    let ended = std.sync.Atomic.new(false)
-    scope {
-        let bot = fork {
-            defer ended.store(true, .Release)
-            bloodcord.run()?
-        }
-        while !ended.load(.Acquire) {
-            if (std.sys.Signals.wait(signals, .Some(SIGNAL_CHECK_NS)) ?? .None) is .Some(_) { return std.tasks.Task.cancel(move bot) }
-        }
-        match std.tasks.Task.join(move bot) {
-            .Ok(_) => (),
-            .Err(err) => fail err,
-        }
-    }
+    provide { Bot(ready) } { bloodcord.run()? }
 }

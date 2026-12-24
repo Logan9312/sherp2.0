@@ -97,11 +97,11 @@ test "enough reactions post to the board, and deleting the message removes the p
         let database = open_database(":memory:")?
         defer close_database(move database)
         let replies = no_replies()
-        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":false}"#)
         replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
         replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
         provide { Sqlite(database), SqliteScores(database) } {
-            let calls = play([("MESSAGE_REACTION_ADD", star(6, 20)), ("MESSAGE_REACTION_ADD", star(5, 20))], replies)?
+            let calls = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
+            for call in play([("MESSAGE_REACTION_ADD", star(5, 20))], replies)? { calls.push(call.clone()) }
             let posts = calls.filter({ call => call.method != .Get })
             assert [call.path.clone() for call in posts] == [
                 "/channels/80/messages",
@@ -120,22 +120,11 @@ test "enough reactions post to the board, and deleting the message removes the p
 test "without a database, board posts are remembered until they are dropped" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
         let replies = no_replies()
-        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":false}"#)
         replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
         replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
-        let calls = play([("MESSAGE_REACTION_ADD", star(6, 20)), ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2"}"#)], replies)?
-        let last = calls[calls.len() - 1]
-        assert last.method == .Delete && last.path == "/channels/80/messages/90"
-    }
-}
-
-test "messages in age-restricted channels never reach a board" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
-        let replies = no_replies()
-        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":11,"parent_id":"7"}"#)
-        replies.insert("Method.Get /channels/7", r#"{"id":"7","type":0,"nsfw":true}"#)
-        let calls = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
-        assert [call.path.clone() for call in calls] == ["/channels/2", "/channels/7"]
+        let _ = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
+        let removed = play([("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2"}"#)], replies)?
+        assert removed == [Call { method: .Delete, path: "/channels/80/messages/90", body: "" }]
     }
 }
 
@@ -175,4 +164,17 @@ priv layer OnlyMembership: Members {
     fn observe(_event: bloodcord.Event) { () }
     fn name(_guild: bloodcord.GuildId, _user: bloodcord.UserId) -> Option<str> { .None }
     fn memberships() -> Vec<Membership> { [Membership { guild: GUILD, my_roles: [bloodcord.RoleId { value: 21 }] }] }
+}
+
+test "stars arriving together make one board post, even in an age-restricted channel" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        let replies = no_replies()
+        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":true}"#)
+        replies.insert("Method.Get /channels/2/messages/20", starred(20, 9))
+        replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
+        let calls = play([("MESSAGE_REACTION_ADD", star(i, 20)) for i in 6u64..15], replies)?
+        assert calls.filter({ call => call.path == "/channels/80/messages" }).len() == 1
+        assert calls.filter({ call => call.path == "/channels/80/messages/90" }).len() == 8
+        assert !calls.any { call => call.path == "/channels/2" }
+    }
 }

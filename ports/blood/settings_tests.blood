@@ -8,20 +8,27 @@ test "settings override only what the file names" {
     assert settings.wall_of_shame.threshold == 4 && settings.wall_of_shame.other_threshold is .None
 }
 
-test "settings that can't work are named" {
-    for (text, name) in [
-        ("[general]\nguild_ids = [-7]", "general.guild_ids"),
-        ("[wallofshame]\nchannel = -1", "wallofshame.channel"),
-        ("[snipe]\ntimer = -3", "snipe.timer"),
-        ("[snipe]\ntimer = nan", "snipe.timer"),
-    ] {
-        let found = try { Settings.parse(text)?; "" } catch { BadSetting { name: setting, .. } => setting, toml.Error { .. } => "toml" }
-        assert found == name
+test "every setting that can't work is named" {
+    let text = "[snipe]\ntimer = nan\n[starboard]\nonphone_threshold = \"x\"\n[wallofshame]\nchannel = -1"
+    let found: Vec<str> = []
+    try { let _ = Settings.parse(text)? } catch {
+        config.Error { issues } => for issue in issues { found.push(issue.key.clone()) },
+        err => fail err,
     }
+    assert found == ["snipe.timer", "starboard.onphone_threshold", "wallofshame.channel"]
+    let negative: Option<Settings> = try Settings.parse("[general]\nguild_ids = [-7]")
+    assert negative is .None
 }
 
-test "the token can come from a .env file" {
-    let file = "# comment\nexport BOT_TOKEN = \"abc=def\"\nOTHER=1"
-    assert env_file_value(file, "BOT_TOKEN") == "abc=def"
-    assert env_file_value(file, "MISSING") == ""
+test "an empty server list isn't the same as a missing one" {
+    assert Settings.parse("[general]\nguild_ids = []")?.guilds == []
+    assert Settings.parse("")?.guilds.len() == 1
+    assert Settings.parse("[starboard]\nexcluded_emojis = []")?.starboard.excluded == []
+}
+
+test "the environment's token wins over the .env file" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        std.sys.write_text(".env", "# comment\nexport BOT_TOKEN=\"abc=def\"\nOTHER=1")?
+        assert load_token()? == "abc=def"
+    }
 }

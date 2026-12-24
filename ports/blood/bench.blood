@@ -40,6 +40,11 @@ priv fn memory_kib() -> Option<u64> needs { std.sys.Env } {
 
 priv layer NoScores: Scores { fn scores(_board: BoardKind, _guild: bloodcord.GuildId) -> Vec<Score> { [] } }
 
+priv layer NoServers: bloodcord.Gateway {
+    fn listen(_handled_events: Vec<str>, _sink: std.sync.Channel<bloodcord.Event>) fails { bloodcord.GatewayError } { () }
+    fn send_command(_command: bloodcord.GatewayCommand) { () }
+}
+
 priv layer Offline: bloodcord.Rest {
     fn send(request: bloodcord.Request) -> str fails { bloodcord.ApiError } { fail .Transport { detail: "offline: ${request.path}" } }
 }
@@ -57,6 +62,7 @@ priv fn names(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Vec<str> { [
 priv fn offline_commands(sherp: Sherp) -> Published needs { bloodcord.Host } fails { bloodcord.ApiError, bloodcord.BadCommand } {
     provide {
         Offline, MembersInMemory, MessagesInMemory, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, NoScores,
+        PostsInMemory, NoServers, bloodcord.Cached,
         SavedLeaderboards(sherp.settings.boards()), Bot(sherp),
     } {
         sherp.sorted_commands()?
@@ -64,7 +70,7 @@ priv fn offline_commands(sherp: Sherp) -> Published needs { bloodcord.Host } fai
 }
 
 pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host, sqlite.Native } fails {
-    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
+    BenchError, std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     if arguments.len() != 3 { fail BenchError.Usage }
     let iterations = std.num.parse_u64(arguments[1]) ?? fail BenchError.Usage
@@ -112,7 +118,7 @@ priv fn print_timing(started: u64, check: u64) needs { sqlite.Native, std.sys.En
 }
 
 priv fn measure_startup(path: str) needs { bloodcord.Host, sqlite.Native }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
     let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
     let database = open_database(path)?
     defer close_database(move database)
@@ -125,7 +131,7 @@ priv fn measure_startup(path: str) needs { bloodcord.Host, sqlite.Native }
 }
 
 priv fn verify_replies() needs { bloodcord.Host }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, bloodcord.ApiError, bloodcord.BadCommand } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, bloodcord.ApiError, bloodcord.BadCommand } {
     let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
     let guilds = sherp.settings.guilds
     let published = offline_commands(sherp)?

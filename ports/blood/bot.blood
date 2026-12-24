@@ -40,7 +40,9 @@ priv fn Sherp.answer(x: Sherp, event: bloodcord.MessageCreateEvent) needs { Shar
     x.shared_commands(mut asked)?
 }
 
-pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, Courses, RecentMessages, Downloads, std.sys.Clock } {
+pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, BoardNeeds, Courses, RecentMessages, Downloads, std.sys.Clock } {
+    let board_lock: std.sync.Shared<std.sync.Mutex<()>> = std.sync.Shared.new_mutex<()>(())
+
     fn commands(mut bot: bloodcord.Commands) fails { bloodcord.ApiError, bloodcord.BadCommand } {
         add_replies(mut bot, sherp.content.replies)?
         add_kattis(mut bot, sherp.content.kattis)?
@@ -58,6 +60,7 @@ pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, Courses, Rec
     fn events(mut on: bloodcord.Events) fails { bloodcord.ApiError } {
         on.ready { ready => publish_to_servers(ready, sherp.published, sherp.settings.guilds) }
         on.message_delete { deleted => capture_deleted(deleted, sherp.settings.snipe_seconds) }
+        add_boards(mut on, sherp.settings.boards(), board_lock)
         on.message_create { event => sherp.answer(event)? }
     }
 }
