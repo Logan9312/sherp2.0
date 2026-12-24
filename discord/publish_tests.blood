@@ -40,25 +40,23 @@ priv fn startup_replies() -> Map<str, str> {
     let replies = no_replies()
     replies.insert("Method.Get /applications/@me", r#"{"id":"9","name":"Sherp","icon":null,"description":"","type":null,"verify_key":"","flags":0}"#)
     replies.insert("Method.Put /applications/9/commands", "[]")
-    replies.insert("Method.Get /users/@me/guilds", r#"[{"id":"3","name":"Test","icon":null,"banner":null,"owner":false,"permissions":"0","features":[]}]"#)
-    replies.insert("Method.Put /applications/9/guilds/3/commands", "[]")
     replies
 }
 
-test "starting replaces the global commands, then removes each server's old ones" {
+test "starting replaces the global commands with one request" {
     let calls = std.sync.Channel.new<Call>(0)
     defer std.sync.Channel.release(move calls)
     provide { std.Log.Null, FakeDiscord(calls, startup_replies()), OnlyHello } { publish_commands()? }
-    let replaced = drained(calls).filter({ call => call.method == .Put })
-    assert [call.path.clone() for call in replaced] == ["/applications/9/commands", "/applications/9/guilds/3/commands"]
-    assert replaced[0].body.contains("\"name\":\"hello\"") && replaced[1].body == "[]"
+    let sent = drained(calls)
+    assert [call.path.clone() for call in sent] == ["/applications/@me", "/applications/9/commands"]
+    assert sent[1].method == .Put && sent[1].body.contains("\"name\":\"hello\"")
 }
 
-test "servers keep their old commands when the global ones are refused" {
+test "the bot still starts when Discord refuses its commands" {
     let calls = std.sync.Channel.new<Call>(0)
     defer std.sync.Channel.release(move calls)
     let replies = startup_replies()
     replies.insert("Method.Put /applications/9/commands", DISCORD_ERROR.clone())
     provide { std.Log.Null, FakeDiscord(calls, replies), OnlyHello } { publish_commands()? }
-    assert drained(calls).filter({ call => call.method == .Put }).len() == 1
+    assert drained(calls).len() == 2
 }
