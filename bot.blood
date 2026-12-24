@@ -6,26 +6,22 @@ pub fn Content.load() -> Content needs { std.sys.Fs } fails { std.sys.IoError, s
     Content { replies: Replies.load()?, kattis: Kattis.load()?, slogans: Slogans.load()?, photos: Photos.load()?, eight_ball: EightBall.load()? }
 }
 
-pub struct Sherp { pub settings: Settings, pub content: Content, pub published: Published = Published {} }
+pub struct Sherp { pub settings: Settings, pub content: Content, pub online_since: u64 = 0 }
 
-bundle SharedNeeds = { bloodcord.Rest, Leaderboards, Snipes, std.sys.Fs, std.sys.Random, std.Log }
+bundle SharedNeeds = { bloodcord.Rest, Leaderboards, Snipes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log }
 
 priv fn Sherp.shared_commands(x: Sherp, mut on: SharedCommands) needs { SharedNeeds } fails { bloodcord.ApiError } {
     Leaderboards.add(mut on)?
     add_photos(mut on, x.content.photos)?
     add_eight_ball(mut on, x.content.eight_ball)?
     add_snipe(mut on)?
-    add_sync(mut on, x.published, x.settings.guilds)?
+    add_ping(mut on, x.online_since)?
 }
 
 priv fn Sherp.known_commands(x: Sherp) -> Vec<SharedCommand> needs { SharedNeeds } fails { bloodcord.ApiError } {
     let listing = SharedCommands.listing()
     x.shared_commands(mut listing)?
     listing.known
-}
-
-pub fn Sherp.sorted_commands(x: Sherp) -> Published needs { SharedNeeds, bloodcord.Handler } fails { bloodcord.ApiError, bloodcord.BadCommand } {
-    sort_commands(bloodcord.command_definitions()?, x.known_commands()?)
 }
 
 priv fn Sherp.answer(x: Sherp, event: bloodcord.MessageCreateEvent) needs { SharedNeeds } fails { bloodcord.ApiError } {
@@ -40,7 +36,7 @@ priv fn Sherp.answer(x: Sherp, event: bloodcord.MessageCreateEvent) needs { Shar
     x.shared_commands(mut asked)?
 }
 
-pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, BoardNeeds, Courses, RecentMessages, Downloads, std.sys.Clock } {
+pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, BoardNeeds, Courses, RecentMessages, Downloads } {
     let board_lock: std.sync.Shared<std.sync.Mutex<()>> = std.sync.Shared.new_mutex<()>(())
 
     fn commands(mut bot: bloodcord.Commands) fails { bloodcord.ApiError, bloodcord.BadCommand } {
@@ -58,7 +54,6 @@ pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, BoardNeeds, 
     }
 
     fn events(mut on: bloodcord.Events) fails { bloodcord.ApiError } {
-        on.ready { ready => publish_to_servers(ready, sherp.published, sherp.settings.guilds) }
         on.message_delete { deleted => capture_deleted(deleted, sherp.settings.snipe_seconds) }
         add_boards(mut on, sherp.settings.boards(), board_lock)
         on.message_create { event => sherp.answer(event)? }

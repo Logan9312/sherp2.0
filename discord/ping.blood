@@ -1,0 +1,35 @@
+namespace sherp
+
+pub fn add_ping(mut on: SharedCommands, online_since: u64) needs { bloodcord.Rest, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "ping", description: "Show response time, uptime and memory." }) { mut request =>
+        answer_ping(mut request, online_since)?
+    }
+}
+
+pub fn answer_ping(mut request: Request, online_since: u64) needs { bloodcord.Rest, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
+    let asked = std.sys.Clock.now()
+    if request.is_slash() { request.defer_reply()? } else { let _ = bloodcord.trigger_typing_indicator(request.channel())? }
+    let answered = std.sys.Clock.now()
+    let status = try { std.sys.Fs.read_text("/proc/self/status")? } catch { _ => "" }
+    request.reply(stats_text(answered - asked, answered - online_since, resident_kib(status)))?
+}
+
+pub fn stats_text(response_ns: u64, uptime_ns: u64, memory_kib: Option<u64>) -> str {
+    let lines: Vec<str> = ["**Response:** ${(response_ns + 500000) / 1000000} ms", "**Uptime:** ${uptime_text(uptime_ns / 1000000000)}"]
+    if memory_kib is .Some(kib) { lines.push("**Memory:** ${(kib + 512) / 1024} MiB") }
+    std.text.join(lines, "\n")
+}
+
+pub fn resident_kib(status: str) -> Option<u64> {
+    for line in status.lines() {
+        if line.starts_with("VmRSS:") { return try std.num.parse_u64(std.text.split_whitespace(line)[1]) }
+    }
+    .None
+}
+
+priv fn uptime_text(seconds: u64) -> str {
+    let (days, hours, minutes) = (seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60)
+    if days > 0 { return "${days}d ${hours}h ${minutes}m" }
+    if hours > 0 { return "${hours}h ${minutes}m" }
+    if minutes > 0 { "${minutes}m ${seconds % 60}s" } else { "${seconds}s" }
+}

@@ -1,10 +1,7 @@
 namespace sherp
 
-@derive(Copy, Eq, std.Show)
-pub enum Audience { ConfiguredServers, Everywhere }
-
 @derive(Eq, std.Show)
-pub struct SharedCommand { pub name: str, pub description: str, pub audience: Audience = .Everywhere }
+pub struct SharedCommand { pub name: str, pub description: str }
 
 priv enum Asked { ForTheList, For { name: str, request: Request }, Answered }
 

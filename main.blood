@@ -4,7 +4,7 @@ pub fn main() fails {
     std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, config.Error, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand,
 } {
     provide { bloodcord.Host, sqlite.Native } {
-        let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
+        let sherp = Sherp { settings: Settings.load()?, content: Content.load()?, online_since: std.sys.Clock.now() }
         let config = bloodcord.Config { token: load_token()?, intents: [.GuildMembers, .MessageContent] }
         provide {
             bloodcord.Live(config), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory,
@@ -33,7 +33,8 @@ priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sq
 priv fn run(sherp: Sherp)
     needs { bloodcord.Host, bloodcord.Gateway, BoardNeeds, Leaderboards, Courses, RecentMessages, Snipes, Downloads }
     fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
-    let ready = sherp.clone()
-    provide { Bot(sherp) } { ready.published = sherp.sorted_commands()? }
-    provide { Bot(ready) } { bloodcord.run_until_stopped()? }
+    provide { Bot(sherp) } {
+        publish_commands()?
+        bloodcord.run_until_stopped()?
+    }
 }

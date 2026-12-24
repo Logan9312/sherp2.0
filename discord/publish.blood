@@ -1,46 +1,12 @@
 namespace sherp
 
-pub struct Published {
-    pub configured_servers: Vec<bloodcord.ApplicationCommandCreate> = [],
-    pub everywhere: Vec<bloodcord.ApplicationCommandCreate> = [],
+pub fn publish_commands() needs { bloodcord.Rest, bloodcord.Handler, std.Log } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    let commands = bloodcord.command_definitions()?
+    if (try replace_commands(commands)) is .Err(err) { std.Log.error("couldn't publish the slash commands: $err") }
 }
 
-pub fn sort_commands(definitions: Vec<bloodcord.ApplicationCommandCreate>, shared: Vec<SharedCommand>) -> Published {
-    let is_everywhere = [find_command(shared, command.name).map({ move found => found.audience }) == .Some(.Everywhere) for command in definitions]
-    Published {
-        configured_servers: [definitions[i].clone() for i in 0..definitions.len() if !is_everywhere[i]],
-        everywhere: [definitions[i].clone() for i in 0..definitions.len() if is_everywhere[i]],
-    }
-}
-
-pub fn Published.commands_for(x: Published, guild: Option<bloodcord.GuildId>, configured: Vec<bloodcord.GuildId>) -> Vec<bloodcord.ApplicationCommandCreate> {
-    if guild is .Some(id) { return if configured.contains(id) { x.configured_servers.clone() } else { [] } }
-    let commands = x.everywhere.clone()
-    if configured.is_empty() { commands.append_cloned(x.configured_servers) }
-    commands
-}
-
-priv fn Published.send(x: Published, application: bloodcord.ApplicationId, guild: Option<bloodcord.GuildId>, configured: Vec<bloodcord.GuildId>) -> u64
-    needs { bloodcord.Rest } fails { bloodcord.ApiError } {
-    let commands = x.commands_for(guild, configured)
-    match guild {
-        .Some(id) => bloodcord.bulk_set_guild_application_commands(application, id, commands)?.len(),
-        .None => bloodcord.bulk_set_application_commands(application, commands)?.len(),
-    }
-}
-
-pub fn publish_to_servers(ready: bloodcord.ReadyEvent, published: Published, configured: Vec<bloodcord.GuildId>) needs { bloodcord.Rest, std.Log } {
-    for guild in configured {
-        try { std.Log.info("published ${published.send(ready.application.id, .Some(guild), configured)?} commands to $guild") } catch {
-            err => std.Log.error("couldn't publish commands to $guild: $err"),
-        }
-    }
-}
-
-pub fn add_sync(mut on: SharedCommands, published: Published, configured: Vec<bloodcord.GuildId>) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
-    on.route(SharedCommand { name: "sync", description: "Sync slash commands for this server." }) { mut request =>
-        request.defer_reply()?
-        let count = published.send(bloodcord.get_my_application()?.id, request.guild(), configured)?
-        request.reply("Synced $count commands")?
-    }
+priv fn replace_commands(commands: Vec<bloodcord.ApplicationCommandCreate>) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
+    let application = bloodcord.get_my_application()?.id
+    let _ = bloodcord.bulk_set_application_commands(application, commands)?
+    for guild in bloodcord.list_my_guilds()? { let _ = bloodcord.bulk_set_guild_application_commands(application, guild.id, [])? }
 }

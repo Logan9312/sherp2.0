@@ -3,7 +3,6 @@ namespace sherp
 priv const CONFIG_FILE: str = "bot_config.toml"
 
 pub struct Settings {
-    pub guilds: Vec<bloodcord.GuildId>,
     pub snipe_seconds: SnipeSeconds,
     pub database: str,
     pub starboard: Board,
@@ -55,11 +54,9 @@ pub fn Settings.parse(text: str) -> Settings fails { toml.Error, config.Error } 
     let snapshot = config.parse_toml_config(text, CONFIG_FILE)?
     let file = snapshot.decode<ConfigFile>()?
     let document = toml.parse(text)?
-    let guilds = read_list<u64>(snapshot, document, "general", "guild_ids")? ?? [402891511991369740]
     let star = starboard()
     let shame = wall_of_shame()
     Settings {
-        guilds: [bloodcord.GuildId { value: id } for id in guilds],
         snipe_seconds: if file.snipe is .Some(timer) { timer.seconds } else { SnipeSeconds(10.0) },
         database: file.database.clone() ?? "db/boards.db",
         starboard: Board {
