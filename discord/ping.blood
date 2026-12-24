@@ -1,7 +1,7 @@
 namespace sherp
 
 pub fn add_ping(mut on: SharedCommands, online_since: u64) needs { bloodcord.Rest, std.sys.Clock, std.sys.Fs } fails { bloodcord.ApiError } {
-    on.route(SharedCommand { name: "ping", description: "Show response time, uptime and memory.", audience: .ConfiguredServers }) { mut request =>
+    on.route(SharedCommand { name: "ping", description: "Show response time, uptime and memory." }) { mut request =>
         answer_ping(mut request, online_since)?
     }
 }

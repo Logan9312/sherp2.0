@@ -18,7 +18,7 @@ priv fn leaderboard_command(board: BoardKind, view: View) -> SharedCommand {
         (.Ban, .Top) => ("wosleaderboard", "Show the top 10 of the wall of shame leaderboard."),
         (.Ban, .Position) => ("wosposition", "Privately show your place on the wall of shame leaderboard."),
     }
-    SharedCommand { name, description, audience: .ConfiguredServers }
+    SharedCommand { name, description }
 }
 
 pub shareable service Leaderboards {

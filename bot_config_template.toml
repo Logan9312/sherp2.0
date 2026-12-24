@@ -1,11 +1,5 @@
 # Copy this file to "bot_config.toml" in the same directory.
 
-# General information required for the bot to function are filled under this header.
-
-[general]
-guild_ids=[] # list of server IDs that the bot is a part of
-
-
 [snipe]
 timer=10     # Seconds a deleted message can be sniped for.
 

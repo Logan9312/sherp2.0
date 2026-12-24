@@ -39,7 +39,7 @@ You need Blood 0.0.22, Clang 16 or later, and a test Discord server.
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and generate a bot token.
 2. Under Bot, enable the Server Members and Message Content intents.
 3. In the OAuth2 URL Generator, select the `bot` scope with Read Messages/View Channels, Send Messages, Embed Links, Attach Files, Read Message History, and Add Reactions, then open the generated link to invite the bot.
-4. Copy `bot_config_template.toml` to `bot_config.toml` and set `guild_ids` under `[general]` to your test server ID, plus any board channels or emojis you want to test.
+4. Copy `bot_config_template.toml` to `bot_config.toml` and set any board channels or emojis you want to test.
 5. Create a `.env` file in the repo root:
 
    ```dotenv
@@ -55,7 +55,7 @@ You need Blood 0.0.22, Clang 16 or later, and a test Discord server.
    ./bin/sherp
    ```
 
-The bot syncs slash commands to the configured `guild_ids` on startup. Send it `?sync` in a DM to publish its global commands. An empty `guild_ids` list makes every slash command global.
+The bot replaces its global slash commands each time it starts.
 
 SQLite may keep `-wal` and `-shm` files beside the board database. Keep them together if you move the database while the bot is running or after a crash. Ctrl+C or `SIGTERM` lets running commands finish and closes the database.
 

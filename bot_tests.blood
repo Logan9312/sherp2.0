@@ -52,7 +52,6 @@ priv fn slash(data: str) -> str {
 
 priv fn test_settings() -> Settings {
     Settings {
-        guilds: [GUILD],
         snipe_seconds: SnipeSeconds(10.0),
         database: "",
         starboard: Board { emoji: .Unicode("⭐"), threshold: 2, channel: bloodcord.ChannelId { value: 80 }, ..starboard() },
