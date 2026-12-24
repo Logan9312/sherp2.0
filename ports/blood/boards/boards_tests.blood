@@ -99,6 +99,7 @@ test "enough reactions post to the board, and deleting the message removes the p
         let replies = no_replies()
         replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
         replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
+        for user in [5u64, 6] { replies.insert(star_lookup(user, 0), "[${person(user, "fan")}]") }
         provide { Sqlite(database), SqliteScores(database) } {
             let calls = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
             for call in play([("MESSAGE_REACTION_ADD", star(5, 20))], replies)? { calls.push(call.clone()) }
@@ -176,5 +177,47 @@ test "stars arriving together make one board post, even in an age-restricted cha
         assert calls.filter({ call => call.path == "/channels/80/messages" }).len() == 1
         assert calls.filter({ call => call.path == "/channels/80/messages/90" }).len() == 8
         assert !calls.any { call => call.path == "/channels/2" }
+    }
+}
+
+priv fn star_lookup(user: u64, type: i64) -> str {
+    "Method.Get /channels/2/messages/20/reactions/%E2%AD%90?after=${user - 1}&limit=1&type=$type"
+}
+
+priv enum StarEvent { Added, Removed }
+
+priv fn StarEvent.name(x: StarEvent) -> str { match x { .Added => "MESSAGE_REACTION_ADD", .Removed => "MESSAGE_REACTION_REMOVE" } }
+
+priv fn scores_after(events: Vec<StarEvent>, normal: str, burst: str) -> Vec<Score>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, sqlite.Native } fails { bloodcord.GatewayError, sqlite.Error } {
+    let database = open_database(":memory:")?
+    defer close_database(move database)
+    let replies = no_replies()
+    replies.insert("Method.Get /channels/2/messages/20", starred(20, 1))
+    replies.insert(star_lookup(6, 0), normal.clone())
+    replies.insert(star_lookup(6, 1), burst.clone())
+    provide { std.Log.Null, Sqlite(database), SqliteScores(database) } {
+        for event in events { let _ = play([(event.name(), star(6, 20))], replies)? }
+        Scores.scores(.OnPhone, GUILD)?
+    }
+}
+
+test "points follow Discord's current reactions, whichever order the events run in" {
+    let (fan, stranger) = ("[${person(6, "fan")}]", "[${person(7, "stranger")}]")
+    let starred_once = [Score { user: person_id(6), points: Points(-1) }]
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        assert scores_after([.Removed, .Added], "[]", "[]")? == []
+        assert scores_after([.Removed, .Added], stranger, "[]")? == []
+        assert scores_after([.Added, .Removed], fan, "[]")? == starred_once
+        assert scores_after([.Removed, .Added], fan, "[]")? == starred_once
+        assert scores_after([.Added, .Removed], "[]", fan)? == starred_once
+    }
+}
+
+test "points follow the events when Discord can't be asked" {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks } {
+        assert scores_after([.Added], DISCORD_ERROR, "[]")? == [Score { user: person_id(6), points: Points(-1) }]
+        let after_removal = scores_after([.Added, .Removed], DISCORD_ERROR, "[]")?
+        assert !after_removal.any { score => score.points != Points(0) }
     }
 }

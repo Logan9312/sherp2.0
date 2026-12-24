@@ -38,7 +38,7 @@ priv fn Board.reaction_added(x: Board, added: bloodcord.MessageReactionAddEvent)
     let source = bloodcord.get_message(added.channel_id, added.message_id)?
     let .Some(count) = reaction_count(source, emoji) else { return }
     let by_bot = member.user is .Some(user) && user.bot == .Some(true)
-    if is_board_emoji && !by_bot && source.author.id != added.user_id {
+    if is_board_emoji && !by_bot && source.author.id != added.user_id && (x.reacting_now(source.channel_id, source.id, added.user_id) ?? true) {
         log_store_error(try Store.add_reaction(NewReaction { on: x.key(source.id), guild, author: human_author(source), user: added.user_id }))
     }
     if needed is .Some(enough) && count >= enough {
@@ -48,8 +48,25 @@ priv fn Board.reaction_added(x: Board, added: bloodcord.MessageReactionAddEvent)
 
 priv fn Board.reaction_removed(x: Board, channel: bloodcord.ChannelId, message: bloodcord.MessageId, emoji: Emoji, user: Option<bloodcord.UserId>)
     needs { BoardNeeds } fails { bloodcord.ApiError } {
-    if emoji == x.emoji { log_store_error(try Store.remove_reactions(x.key(message), user)) }
+    let reacted_again = emoji == x.emoji && user is .Some(id) && (x.reacting_now(channel, message, id) ?? false)
+    if emoji == x.emoji && !reacted_again { log_store_error(try Store.remove_reactions(x.key(message), user)) }
     if x.threshold_for(emoji) is .Some(_) && x.find_post(message) is .Some(post) { x.update_post(post, bloodcord.get_message(channel, message)?)? }
+}
+
+priv fn Board.reacting_now(x: Board, channel: bloodcord.ChannelId, message: bloodcord.MessageId, user: bloodcord.UserId) -> Option<bool>
+    needs { bloodcord.Rest, std.Log } {
+    let just_before = bloodcord.UserId { value: user.value - 1 }
+    for type in [bloodcord.ReactionType.Normal, bloodcord.ReactionType.Burst] {
+        let query = bloodcord.ListMessageReactionsByEmojiQuery { after: .Some(just_before), limit: .Some(1), type: .Some(type) }
+        let found = try { bloodcord.list_message_reactions_by_emoji(channel, message, x.emoji.route(), query)? } catch {
+            err => {
+                std.Log.error("couldn't check a reaction for the ${x.label}, so the event was trusted: $err")
+                return .None
+            },
+        }
+        if found.any({ reactor => reactor.id == user }) { return .Some(true) }
+    }
+    .Some(false)
 }
 
 priv fn Board.reactions_cleared(x: Board, message: bloodcord.MessageId) needs { BoardNeeds } fails { bloodcord.ApiError } {
