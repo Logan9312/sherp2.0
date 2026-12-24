@@ -1,0 +1,40 @@
+namespace sherp
+
+@derive(Copy, Eq, std.Show)
+pub struct Spot { pub guild: bloodcord.GuildId, pub channel: bloodcord.ChannelId, pub message: bloodcord.MessageId }
+
+@derive(Eq, std.Show)
+pub enum BoardEvent {
+    ReactionAdded { spot: Spot, emoji: Emoji, user: bloodcord.UserId, by_bot: bool },
+    ReactionRemoved { spot: Spot, emoji: Emoji, user: bloodcord.UserId },
+    EmojiCleared { spot: Spot, emoji: Emoji },
+    ReactionsCleared(bloodcord.MessageId),
+    MessageDeleted(bloodcord.MessageId),
+}
+
+pub fn board_events(event: bloodcord.Event) -> Vec<BoardEvent> {
+    match event {
+        .MessageReactionAdd(x) => {
+            let .Some(guild) = x.guild_id else { return [] }
+            let .Some(member) = x.member else { return [] }
+            [.ReactionAdded {
+                spot: Spot { guild, channel: x.channel_id, message: x.message_id },
+                emoji: Emoji.received(x.emoji),
+                user: x.user_id,
+                by_bot: member.user is .Some(user) && user.bot == .Some(true),
+            }]
+        },
+        .MessageReactionRemove(x) => {
+            let .Some(guild) = x.guild_id else { return [] }
+            [.ReactionRemoved { spot: Spot { guild, channel: x.channel_id, message: x.message_id }, emoji: Emoji.received(x.emoji), user: x.user_id }]
+        },
+        .MessageReactionRemoveEmoji(x) => {
+            let .Some(guild) = x.guild_id else { return [] }
+            [.EmojiCleared { spot: Spot { guild, channel: x.channel_id, message: x.message_id }, emoji: Emoji.received(x.emoji) }]
+        },
+        .MessageReactionRemoveAll(x) => [.ReactionsCleared(x.message_id)],
+        .MessageDelete(x) => [.MessageDeleted(x.id)],
+        .MessageDeleteBulk(x) => [BoardEvent.MessageDeleted(id) for id in x.ids],
+        _ => [],
+    }
+}

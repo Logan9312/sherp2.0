@@ -4,13 +4,17 @@ Built on [Bloodcord](https://github.com/Logan9312/Bloodcord). Run from the
 repository root with Blood 0.0.20 and Clang 16 or later.
 
 ```sh
-(cd ports/blood && ./sqlite/fetch.sh && blood pkg fetch && blood build sherp.main -o ../bin/sherp-blood)
+(cd ports/blood && ./sqlite/fetch.sh && blood pkg fetch && blood build sherp.main --opt 3 --lto full -o ../bin/sherp-blood)
 ./ports/bin/sherp-blood
 ```
 
 Set `BOT_TOKEN` in the environment or in `.env`. Use the existing
 `bot_config.toml`, `data/` and `attachments/`. The port leaves out the Google
 Sheets FAQ. Stop the Python bot before reusing its token or board database.
+
+The bot switches the board database to write-ahead logging, so SQLite may keep
+`-wal` and `-shm` files beside it. Keep them together if you move the database
+while the bot is running or after a crash.
 
 Slash commands sync to the configured guilds at startup. Use `?sync` in a DM
 with the bot to publish its global commands. An empty guild list places all

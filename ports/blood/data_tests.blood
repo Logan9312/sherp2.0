@@ -16,18 +16,18 @@ test "points read like Python's thousands separators" {
 }
 
 test "tied scores share a rank" {
-    let ranked = rank_scores([Score { user: 9, points: 2 }, Score { user: 4, points: 5 }, Score { user: 3, points: 2 }], .Some(7))
+    let ranked = rank_scores([Score { user: person_id(9), points: 2 }, Score { user: person_id(4), points: 5 }, Score { user: person_id(3), points: 2 }], .Some(person_id(7)))
     assert ranked == [
-        Ranked { user: 4, points: 5, rank: 1 },
-        Ranked { user: 3, points: 2, rank: 2 },
-        Ranked { user: 9, points: 2, rank: 2 },
-        Ranked { user: 7, points: 0, rank: 4 },
+        Ranked { user: person_id(4), points: 5, rank: 1 },
+        Ranked { user: person_id(3), points: 2, rank: 2 },
+        Ranked { user: person_id(9), points: 2, rank: 2 },
+        Ranked { user: person_id(7), points: 0, rank: 4 },
     ]
 }
 
 test "a position shows the five people either side" {
     provide { Memory } {
-        let scores = [Score { user: i, points: 100 - i.to_i64() } for i in 1u64..=30]
+        let scores = [Score { user: person_id(i), points: 100 - i.to_i64() } for i in 1u64..=30]
         let embed = position_embed(test_settings().starboard, GUILD, scores, bloodcord.UserId { value: 15 })
         let lines = embed.description.lines()
         assert lines[0] == "⭐ You are **#15** of 30 with **85 pts**."
@@ -42,7 +42,7 @@ test "settings override only what the file names" {
     let settings = Settings.parse("[general]\nguild_ids = [7]\n[snipe]\ntimer = 3\n[starboard]\nemoji = \"a\"\nonphone_emoji = \"b\"\nother_threshold = 9\n[wallofshame]\nban_threshold = 4")?
     assert settings.guilds == [bloodcord.GuildId { value: 7 }]
     assert settings.snipe_seconds == 3.0
-    assert settings.starboard.emoji == "b" && settings.starboard.threshold == 3 && settings.starboard.other_threshold == .Some(9)
+    assert settings.starboard.emoji == .Unicode("b") && settings.starboard.threshold == 3 && settings.starboard.other_threshold == .Some(9)
     assert settings.wall_of_shame.threshold == 4 && settings.wall_of_shame.other_threshold is .None
 }
 
@@ -63,4 +63,36 @@ test "role-locked and unavailable emojis can't be used" {
         my_roles: [bloodcord.RoleId { value: 21 }],
     })
     assert [emoji_is_usable(cache, bloodcord.EmojiId { value: id }) for id in 11u64..=15] == [true, true, false, false, false]
+}
+
+priv fn person_id(id: u64) -> bloodcord.UserId { bloodcord.UserId { value: id } }
+
+test "ranking orders by points and then by user" {
+    let scores: Vec<Score> = []
+    let seed: u64 = 7
+    for _ in 0..3000 {
+        seed = (seed * 48271) % 2147483647
+        scores.push(Score { user: person_id(seed * 1000003), points: (seed % 97).to_i64() - 48 })
+    }
+    let expected = scores.clone()
+    expected.sort_by({ a, b => if a.points == b.points { std.Ord.cmp(a.user.value, b.user.value) } else { std.Ord.cmp(b.points, a.points) } })
+    let ranked = rank_scores(scores, .None)
+    assert [Score { user: entry.user, points: entry.points } for entry in ranked] == expected
+    assert rank_scores([], .None) == []
+}
+
+test "a renamed custom emoji is still the same emoji" {
+    let configured = Emoji.parse("<:ban:939740396286791741>")
+    let renamed = Emoji.received(bloodcord.PartialEmoji { id: .Some(bloodcord.EmojiId { value: 939740396286791741 }), name: .Some("banned") })
+    assert configured == renamed
+    assert renamed.text() == "<:banned:939740396286791741>" && renamed.route() == "banned:939740396286791741"
+    assert Emoji.parse("<a:party:5>").text() == "<a:party:5>"
+    assert configured != Emoji.parse("<:ban:5>")
+    for text in ["⭐", "<:ban:x>", ":ban:"] { assert Emoji.parse(text) == .Unicode(text.clone()) }
+}
+
+test "a missing course list is reported instead of stopping the bot" {
+    provide { std.sys.SystemFs, std.Log.Null, CoursesOnDemand("missing.json") } {
+        assert Courses.reply(.Description, "CMPUT", "174") == "The course list is unavailable."
+    }
 }

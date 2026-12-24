@@ -26,6 +26,10 @@ priv layer NoDownloads: Downloads {
     fn fetch(url: str) -> Vec<u8> fails { DownloadFailed } { fail DownloadFailed { detail: "offline: $url" } }
 }
 
+priv layer NoCourses: Courses {
+    fn reply(detail: CourseDetail, department: str, course: str) -> str { Catalog { courses: Map.new<str, Map<str, Course>>() }.reply(detail, department, course) }
+}
+
 priv fn person(id: u64, name: str) -> str {
     "{\"id\":\"$id\",\"username\":\"$name\",\"discriminator\":\"0\",\"global_name\":null,\"avatar\":null}"
 }
@@ -49,7 +53,7 @@ priv fn slash(data: str) -> str {
 priv fn test_settings() -> Settings {
     let settings = Settings.default()
     settings.guilds = [GUILD]
-    settings.starboard.emoji = "⭐"
+    settings.starboard.emoji = .Unicode("⭐")
     settings.starboard.threshold = 2
     settings.starboard.channel = bloodcord.ChannelId { value: 80 }
     settings
@@ -58,18 +62,16 @@ priv fn test_settings() -> Settings {
 priv fn test_data() -> Data {
     let replies = Map.new<str, str>()
     replies.insert("?hello", "world")
-    let photos = Map.new<str, Photo>()
-    photos.insert("java", Photo { title: "Java", description: "Kotlin?", image: "https://example.com/java.jpg" })
+    let photo = Photo { title: "Java", description: "Kotlin?", image: "https://example.com/java.jpg" }
     Data {
         replies,
         pastas: ["pasta!"],
         answers: ["Yes."],
-        courses: Map.new<str, Map<str, Course>>(),
         kattis_book: "book",
         problems: [["one"], ["two"], ["three"], ["four"]],
         categories: Map.new<str, Vec<str>>(),
         slogans: Map.new<str, Slogan>(),
-        photos,
+        photos: Photos { bbq23: photo.clone(), bbq24: photo.clone(), bbq25: photo.clone(), bbq26: photo.clone(), beach: photo.clone(), java: photo },
     }
 }
 
@@ -79,7 +81,7 @@ priv fn play(events: Vec<(str, str)>, replies: Map<str, str>) -> Vec<Call>
     defer std.sync.Channel.release(move calls)
     let boards = std.sync.Channel.new<BoardEvent>(0)
     defer std.sync.Channel.release(move boards)
-    provide { FakeDiscord(calls, replies), FakeGateway(events), InOrder(boards), Memory, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data() }) } {
+    provide { FakeDiscord(calls, replies), FakeGateway(events), InOrder(boards), Memory, NoCourses, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data() }) } {
         bloodcord.run()?
         std.sync.Channel.close(boards)
         work_boards(boards, test_settings().boards())
@@ -167,10 +169,10 @@ test "enough reactions post to the board, and deleting the message removes the p
                 "/channels/80/messages/90",
             ]
             assert posts[0].body.contains("⭐ x **2** |<#2>") && posts[0].body.contains("https://discord.com/channels/3/2/20")
-            assert Store.scores("onphone", GUILD)? == [Score { user: 5, points: 1 }, Score { user: 6, points: 1 }]
+            assert Store.scores(.OnPhone, GUILD)? == [Score { user: person_id(5), points: 1 }, Score { user: person_id(6), points: 1 }]
             let removed = play([("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#)], replies)?
             assert removed == [Call { method: .Delete, path: "/channels/80/messages/90", body: "" }]
-            assert Store.post("onphone", bloodcord.MessageId { value: 20 })? == .None
+            assert Store.post(MessageKey { board: .OnPhone, message: bloodcord.MessageId { value: 20 } })? == .None
         }
     }
 }
@@ -213,10 +215,16 @@ test "board changes keep the order Discord sent them in" {
         let user = bloodcord.UserId { value: 4 }
         let queued: Vec<BoardEvent> = []
         let _ = boards.drain(mut queued)
-        assert [event.action for event in queued] == [
-            BoardAction.AddReaction { user, by_bot: false }, .ClearEmoji, .RemoveReaction { user }, .DeleteMessage, .DeleteMessage, .DeleteMessage,
+        let spot = Spot { guild: GUILD, channel: bloodcord.ChannelId { value: 2 }, message: bloodcord.MessageId { value: 20 } }
+        let emoji = Emoji.Unicode("⭐")
+        assert queued == [
+            BoardEvent.ReactionAdded { spot, emoji: emoji.clone(), user, by_bot: false },
+            .EmojiCleared { spot, emoji: emoji.clone() },
+            .ReactionRemoved { spot, emoji, user },
+            .MessageDeleted(bloodcord.MessageId { value: 21 }),
+            .MessageDeleted(bloodcord.MessageId { value: 22 }),
+            .MessageDeleted(spot.message),
         ]
-        assert [event.message.value for event in queued] == [20, 20, 20, 21, 22, 20]
     }
 }
 
@@ -245,7 +253,7 @@ test "a member the bot can't DM is told about the slash command" {
         provide { Sqlite(database, scripts), Memory, FakeDiscord(calls, replies) } {
             let event = std.json.decode<bloodcord.MessageCreateEvent>(message_json(22, "?position", ",\"guild_id\":\"3\""))?
             let request = Request.from_message(event)
-            show_leaderboard(mut request, test_settings(), "position")?
+            show_leaderboard(mut request, test_settings().starboard, .Position)?
         }
         let sent = drained(calls)
         assert [call.path.clone() for call in sent] == ["/users/@me/channels", "/channels/2/messages", "/channels/2/messages/31"]

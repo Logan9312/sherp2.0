@@ -9,35 +9,6 @@ priv const BLUE: i64 = 3447003
 priv const MAIL_FOOTER: str = "Another task completed by the Sherpmail distribution system."
 priv const MAIL_ERROR: str = "❌ An unexpected error has occurred!"
 
-pub struct SimpleCommand { pub name: str, pub description: str }
-
-pub fn guild_simple_commands() -> Vec<SimpleCommand> {
-    [
-        SimpleCommand { name: "leaderboard", description: "Show the top 10 of the OnPhone leaderboard." },
-        SimpleCommand { name: "wosleaderboard", description: "Show the top 10 of the wall of shame leaderboard." },
-        SimpleCommand { name: "position", description: "Privately show your place on the OnPhone leaderboard." },
-        SimpleCommand { name: "wosposition", description: "Privately show your place on the wall of shame leaderboard." },
-    ]
-}
-
-pub fn global_commands() -> Vec<SimpleCommand> {
-    [
-        SimpleCommand { name: "bbq23", description: "Post the BBQ 23 group photo." },
-        SimpleCommand { name: "bbq24", description: "Post the BBQ 24 group photo." },
-        SimpleCommand { name: "bbq25", description: "Post the BBQ 25 group photo." },
-        SimpleCommand { name: "bbq26", description: "Post the BBQ 26 group photo." },
-        SimpleCommand { name: "beach", description: "Post the server beach image." },
-        SimpleCommand { name: "java", description: "Have you tried Kotlin?" },
-        SimpleCommand { name: "sync", description: "Sync slash commands for this server." },
-        SimpleCommand { name: "8ball", description: "Ask the magic 8 ball." },
-        SimpleCommand { name: "snipe", description: "Show recently deleted messages." },
-    ]
-}
-
-pub fn SimpleCommand.command(x: SimpleCommand) -> bloodcord.Command<()> {
-    bloodcord.Command { name: x.name.clone(), description: x.description.clone(), options: bloodcord.no_options() }
-}
-
 pub const PASTA: bloodcord.Command<()> = bloodcord.Command {
     name: "pasta",
     description: "Send a random copypasta.",
@@ -212,21 +183,20 @@ pub fn forward_sherp_reply(message: bloodcord.Message) needs { bloodcord.Rest, s
 }
 
 priv fn help_reply(name: str, has_more_words: bool, leaderboards_available: bool) -> str {
+    let unknown = "No command called \"${escape_mentions(name)}\" found."
     let details = if name == "help" {
         "?help\n\nShows this message\n\nArguments:\n  command No description given\n"
-    } else if is_leaderboard(name) && find_simple(guild_simple_commands(), name) is .Some(command) && leaderboards_available {
-        "?$name\n\n${command.description}\n\n"
-    } else if find_simple(global_commands(), name) is .Some(command) {
-        "${command.description}\n\n?$name\n\n"
     } else {
-        return "No command called \"${escape_mentions(name)}\" found."
+        match SharedCommand.named(name) {
+            .Some(.Leaderboard { board, view }) => {
+                if !leaderboards_available { return unknown }
+                "?$name\n\n${SharedCommand.Leaderboard { board, view }.description()}\n\n"
+            },
+            .Some(command) => "${command.description()}\n\n?$name\n\n",
+            .None => return unknown,
+        }
     }
     if has_more_words { "Command \"$name\" has no subcommands." } else { "```\n$details```" }
-}
-
-priv fn find_simple(commands: Vec<SimpleCommand>, name: str) -> Option<SimpleCommand> {
-    for command in commands { if command.name == name { return .Some(command.clone()) } }
-    .None
 }
 
 priv fn escape_mentions(text: str) -> str {

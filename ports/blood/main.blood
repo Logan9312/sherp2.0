@@ -58,7 +58,7 @@ priv fn connect(config: bloodcord.Config, settings: Settings, data: Data) needs 
     fails { std.sys.IoError, bloodcord.GatewayError, bloodcord.ApiError, bloodcord.BadCommand } {
     let boards = std.sync.Channel.new<BoardEvent>(0)
     defer std.sync.Channel.release(move boards)
-    provide { Memory, RecentSnipes, HttpDownloads, bloodcord.Live(config), InOrder(boards) } {
+    provide { Memory, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, bloodcord.Live(config), InOrder(boards) } {
         let sherp = Sherp { settings: settings.clone(), data: data.clone() }
         provide { Bot(sherp) } { sherp.published = sort_commands(bloodcord.command_definitions()?, Store.available()) }
         provide { Bot(sherp) } { serve(settings, boards)? }

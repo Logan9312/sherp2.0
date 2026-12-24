@@ -23,12 +23,14 @@ priv struct Startup { guilds: u64, commands: u64, @std.Json(omit_empty) rss_kib:
 @derive(std.Json)
 priv struct Timing { elapsed_ns: u64, check: u64, sqlite: str, @std.Json(omit_empty) rss_kib: Option<u64> }
 
-priv fn course_answer(data: Data, query: Vec<str>) -> str {
-    data.course_reply(if query[0] == "prereq" { .Prerequisites } else { .Description }, query[1], query[2])
+priv fn course_answer(query: Vec<str>) -> str needs { Courses } {
+    Courses.reply(if query[0] == "prereq" { .Prerequisites } else { .Description }, query[1], query[2])
 }
 
+priv fn reply_text(data: Data, message: str) -> str { match data.static_reply(message) { .Some(reply) => reply.to_owned(), .None => "" } }
+
 priv fn unranked_scores() -> Vec<Score> {
-    [Score { user: i + 1000, points: ((i * 73) % 61).to_i64() - 30 } for i in 0u64..1000]
+    [Score { user: bloodcord.UserId { value: i + 1000 }, points: ((i * 73) % 61).to_i64() - 30 } for i in 0u64..1000]
 }
 
 priv fn memory_kib() -> Option<u64> needs { std.sys.Env } {
@@ -52,7 +54,7 @@ priv fn names(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Vec<str> { [
 
 priv fn offline_commands(settings: Settings, data: Data) -> Published
     needs { bloodcord.Host } fails { bloodcord.ApiError, bloodcord.BadCommand } {
-    provide { Offline, Memory, NoStore, RecentSnipes, HttpDownloads, Bot(Sherp { settings: settings.clone(), data: data.clone() }) } {
+    provide { Offline, Memory, NoStore, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, Bot(Sherp { settings: settings.clone(), data: data.clone() }) } {
         sort_commands(bloodcord.command_definitions()?, true)
     }
 }
@@ -75,21 +77,23 @@ pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host, sqlite.Native } fa
             print_timing(started, check)?
         },
         "course" => {
-            let data = Data.load()?
             let inputs = load_workload()?.course
-            let check: u64 = 0
-            let started = std.perf.now_ns()
-            for i in 0..iterations { if course_answer(data, inputs[i % inputs.len()]).starts_with("**") { check += 1 } }
-            print_timing(started, check)?
+            provide { CoursesOnDemand(COURSE_FILE.clone()) } {
+                let _ = course_answer(inputs[0])
+                let check: u64 = 0
+                let started = std.perf.now_ns()
+                for i in 0..iterations { if course_answer(inputs[i % inputs.len()]).starts_with("**") { check += 1 } }
+                print_timing(started, check)?
+            }
         },
         "rank" => {
             let scores = unranked_scores()
             let check: u64 = 0
             let started = std.perf.now_ns()
             for i in 0..iterations {
-                let ranked = rank_scores(scores, .Some(100001))
+                let ranked = rank_scores(scores, .Some(bloodcord.UserId { value: 100001 }))
                 let entry = ranked[i % ranked.len()]
-                check += entry.user + entry.rank
+                check += entry.user.value + entry.rank
             }
             print_timing(started, check)?
         },
@@ -124,9 +128,9 @@ priv fn verify_replies() needs { bloodcord.Host }
     let work = load_workload()?
     let sherp = Sherp { settings: settings.clone(), data: data.clone(), published: offline_commands(settings, data)? }
     print_json(Verification {
-        r#static: [data.static_reply(message) ?? "" for message in work.r#static],
-        course: [course_answer(data, query) for query in work.course],
-        rank: [[entry.user.to_i64(), entry.points, entry.rank.to_i64()] for entry in rank_scores(unranked_scores(), .Some(100001))],
+        r#static: [reply_text(data, message) for message in work.r#static],
+        course: provide { CoursesOnDemand(COURSE_FILE.clone()) } { [course_answer(query) for query in work.course] },
+        rank: [[entry.user.value.to_i64(), entry.points, entry.rank.to_i64()] for entry in rank_scores(unranked_scores(), .Some(bloodcord.UserId { value: 100001 }))],
         guild: if settings.guilds.is_empty() { [] } else { names(sherp.commands_for(.Some(settings.guilds[0]))) },
         global: names(sherp.commands_for(.None)),
     })?
@@ -147,22 +151,22 @@ priv fn measure_board(iterations: u64, path: str) needs { bloodcord.Host, sqlite
 }
 
 priv fn board_step(step: Step, i: u64) -> u64 needs { Store } fails { BenchError, sqlite.Error } {
-    let board = if i % 2 == 1 { "ban" } else { "onphone" }
+    let board: BoardKind = if i % 2 == 1 { .Ban } else { .OnPhone }
     let guild = bloodcord.GuildId { value: if i % 2 == 1 { 43 } else { 42 } }
-    let message = bloodcord.MessageId { value: 1000 + i * 4 + step.message }
+    let on = MessageKey { board, message: bloodcord.MessageId { value: 1000 + i * 4 + step.message } }
     let user = bloodcord.UserId { value: step.user + (i % 64) * 16 }
     let author: Option<bloodcord.UserId> = if step.bot_author { .None } else { .Some(bloodcord.UserId { value: 7000 + i % 64 }) }
     match step.action {
-        "add" => Store.add_reaction(board, guild, message, author, user)?,
-        "remove" => Store.remove_reactions(board, message, .Some(user))?,
-        "clear" => Store.remove_reactions(board, message, .None)?,
+        "add" => Store.add_reaction(NewReaction { on, guild, author, user })?,
+        "remove" => Store.remove_reactions(on, .Some(user))?,
+        "clear" => Store.remove_reactions(on, .None)?,
         "publish" => {
-            let post = Post { id: bloodcord.MessageId { value: message.value + 1000000 }, channel: bloodcord.ChannelId { value: 203 }, emoji: "⭐" }
-            Store.publish(board, guild, message, author, post)?
+            let post = Post { id: bloodcord.MessageId { value: on.message.value + 1000000 }, channel: bloodcord.ChannelId { value: 203 }, emoji: "⭐" }
+            Store.publish(Posting { on, guild, author }, post)?
         },
-        "forget" => Store.forget_message(board, message)?,
-        "read-post" => return match Store.post(board, message)? { .Some(post) => post.id.value, .None => 0 },
-        "delete-post" => Store.delete_post(board, message)?,
+        "forget" => Store.forget_message(on)?,
+        "read-post" => return match Store.post(on)? { .Some(post) => post.id.value, .None => 0 },
+        "delete-post" => Store.delete_post(on)?,
         action => fail .UnknownAction(action.clone()),
     }
     0

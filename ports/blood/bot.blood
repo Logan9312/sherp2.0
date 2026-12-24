@@ -10,8 +10,11 @@ pub struct Sherp { pub settings: Settings, pub data: Data, pub published: Publis
 pub fn sort_commands(definitions: Vec<bloodcord.ApplicationCommandCreate>, leaderboards_available: bool) -> Published {
     let published = Published {}
     for command in definitions {
-        if is_leaderboard(command.name) && !leaderboards_available { continue }
-        if find_simple(global_commands(), command.name) is .Some(_) { published.global.push(command.clone()) } else { published.guild.push(command.clone()) }
+        match SharedCommand.named(command.name) {
+            .Some(.Leaderboard { .. }) => if leaderboards_available { published.guild.push(command.clone()) },
+            .Some(_) => published.global.push(command.clone()),
+            .None => published.guild.push(command.clone()),
+        }
     }
     published
 }
@@ -46,15 +49,14 @@ priv fn sync(mut request: Request, sherp: Sherp) needs { bloodcord.Rest, Cache }
     request.reply("Synced ${publish(sherp, request.guild())?} commands")?
 }
 
-priv fn run_shared(mut request: Request, name: str, sherp: Sherp)
+priv fn run_shared(mut request: Request, command: SharedCommand, sherp: Sherp)
     needs { bloodcord.Rest, Store, Cache, Snipes, std.sys.Fs, std.sys.Random, std.tasks.Tasks, std.Log } fails { bloodcord.ApiError } {
-    if sherp.data.photos.get_view(name) is .Some(photo) { return send_photo(mut request, photo)? }
-    if find_simple(guild_simple_commands(), name) is .Some(_) { return show_leaderboard(mut request, sherp.settings, name)? }
-    match name {
-        "8ball" => request.reply(choose(sherp.data.answers))?,
-        "snipe" => snipe(mut request)?,
-        "sync" => sync(mut request, sherp)?,
-        _ => (),
+    match command {
+        .Leaderboard { board, view } => show_leaderboard(mut request, sherp.settings.board(board), view)?,
+        .Photo(snapshot) => send_photo(mut request, sherp.data.photos.of(snapshot))?,
+        .Sync => sync(mut request, sherp)?,
+        .EightBall => request.reply(choose(sherp.data.answers))?,
+        .Snipe => snipe(mut request)?,
     }
 }
 
@@ -68,14 +70,15 @@ priv fn answer_message(event: bloodcord.MessageCreateEvent, sherp: Sherp)
     if message.content.contains("?pasta") { request.reply(choose(sherp.data.pastas))? }
     if !message.content.starts_with("?") { return }
     let name = first_word(message.content[1..])
-    if name != "help" { return run_shared(mut request, name, sherp)? }
+    if SharedCommand.named(name) is .Some(command) { return run_shared(mut request, command, sherp)? }
+    if name != "help" { return }
     let words = strip(message.content[5..])
     let topic = first_word(words)
     if topic != "" { request.reply(help_reply(topic, topic != words, Store.available()))? }
 }
 
 pub layer Bot(sherp: Sherp): bloodcord.Handler
-    needs { bloodcord.Rest, Store, Cache, Snipes, Downloads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.Log } {
+    needs { bloodcord.Rest, Store, Courses, Cache, Snipes, Downloads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.Log } {
     fn commands(mut bot: bloodcord.Commands) fails { bloodcord.ApiError, bloodcord.BadCommand } {
         let data = sherp.data
         bot.route(PASTA) { slash => slash.reply(choose(data.pastas))? }?
@@ -87,22 +90,20 @@ pub layer Bot(sherp: Sherp): bloodcord.Handler
             kattis.route(KATTIS_CONTESTS) { slash => slash.reply("https://open.kattis.com/problem-sources/")? }?
         }
         bot.group(COURSE) { course =>
-            course.route(PREREQ) { slash => slash.reply(data.course_reply(.Prerequisites, slash.options.department, slash.options.course))? }?
-            course.route(DESC) { slash => slash.reply(data.course_reply(.Description, slash.options.department, slash.options.course))? }?
+            course.route(PREREQ) { slash => slash.reply(Courses.reply(.Prerequisites, slash.options.department, slash.options.course))? }?
+            course.route(DESC) { slash => slash.reply(Courses.reply(.Description, slash.options.department, slash.options.course))? }?
         }
         bot.route(SHERPMAIL, send_sherpmail)?
         bot.route(SHIP) { slash => ship(slash, data)? }?
         for (name, reply) in data.replies.entries() {
             if !name.starts_with("?") { continue }
-            let command = SimpleCommand { name: name[1..].clone(), description: "Run the ${name[1..]} command." }
-            bot.route(command.command()) { slash => slash.reply(reply)? }?
+            let bare_name = name[1..].clone()
+            bot.route(plain_command(bare_name, "Run the $bare_name command.")) { slash => slash.reply(reply)? }?
         }
-        let shared = guild_simple_commands()
-        shared.append_move(global_commands())
-        for command in shared {
-            bot.route(command.command()) { slash =>
+        for command in SHARED_COMMANDS {
+            bot.route(command.definition()) { slash =>
                 let request = Request.from_interaction(slash.interaction)
-                run_shared(mut request, command.name, sherp)?
+                run_shared(mut request, command, sherp)?
             }?
         }
     }

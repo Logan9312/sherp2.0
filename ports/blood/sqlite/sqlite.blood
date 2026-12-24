@@ -10,6 +10,7 @@ pub shareable extern service Native {
     priv fn finalize(statement: u64) -> i32 = "sqlite3_finalize";
     priv fn reset(statement: u64) -> i32 = "sqlite3_reset";
     priv fn step(statement: u64) -> i32 = "sqlite3_step";
+    priv fn parameter_count(statement: u64) -> i32 = "sqlite3_bind_parameter_count";
     priv fn bind_null(statement: u64, index: i32) -> i32 = "sqlite3_bind_null";
     priv fn bind_integer(statement: u64, index: i32, value: i64) -> i32 = "sqlite3_bind_int64";
     priv fn bind_text(statement: u64, index: i32, text: [u8], copies: u64, encoding: u8) -> i32 = "sqlite3_bind_text64";
@@ -69,7 +70,9 @@ pub fn Database.close(move db: Database) needs { Native } {
 pub fn Database.query(mut db: Database, sql: str, values: [Value]) -> Vec<Vec<Value>> needs { Native } fails { Error } {
     let statement = db.prepared(sql)?
     defer { let _ = Native.reset(statement) }
-    for i in 0..values.len() { db.check(bind(statement, i.to_i32() + 1, values[i]))? }
+    let expected = Native.parameter_count(statement).to_u64()
+    if values.len() < expected { fail Error { code: 25, message: "the statement needs $expected values, but got ${values.len()}" } }
+    for i in 0..expected { db.check(bind(statement, i.to_i32() + 1, values[i]))? }
     let rows: Vec<Vec<Value>> = []
     while true {
         match Native.step(statement) {

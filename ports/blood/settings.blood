@@ -1,14 +1,14 @@
 namespace sherp
 
 pub struct Board {
-    pub key: str,
+    pub kind: BoardKind,
     pub label: str,
     pub title: str,
     pub channel: bloodcord.ChannelId,
-    pub emoji: str,
+    pub emoji: Emoji,
     pub threshold: i64,
     pub other_threshold: Option<i64>,
-    pub excluded: Vec<str>,
+    pub excluded: Vec<Emoji>,
     pub color: i64,
 }
 
@@ -26,28 +26,32 @@ pub fn Settings.default() -> Settings {
         snipe_seconds: 10.0,
         database: "db/boards.db",
         starboard: Board {
-            key: "onphone",
+            kind: .OnPhone,
             label: "starboard",
             title: "OnPhone Leaderboard",
             channel: bloodcord.ChannelId { value: 1133260871049691257 },
-            emoji: "<:OnPhone:1062142401973588039>",
+            emoji: Emoji.parse("<:OnPhone:1062142401973588039>"),
             threshold: 3,
             other_threshold: .Some(5),
-            excluded: ["<:ban:939740396286791741>"],
+            excluded: [Emoji.parse("<:ban:939740396286791741>")],
             color: 0x1f8b4c,
         },
         wall_of_shame: Board {
-            key: "ban",
+            kind: .Ban,
             label: "wall of shame",
             title: "Wall of Shame Leaderboard",
             channel: bloodcord.ChannelId { value: 1519463378903629824 },
-            emoji: "<:ban:939740396286791741>",
+            emoji: Emoji.parse("<:ban:939740396286791741>"),
             threshold: 3,
             other_threshold: .None,
             excluded: [],
             color: 0x992d22,
         },
     }
+}
+
+pub fn Settings.board(x: Settings, kind: BoardKind) -> Board {
+    match kind { .OnPhone => x.starboard.clone(), .Ban => x.wall_of_shame.clone() }
 }
 
 pub fn Settings.boards(x: Settings) -> Vec<Board> { [x.starboard.clone(), x.wall_of_shame.clone()] }
@@ -75,11 +79,11 @@ pub fn Settings.parse(text: str) -> Settings fails { toml.Error } {
 
 priv fn read_board(mut board: Board, table: toml.Value, prefix: str) {
     if table.get_int("channel") is .Some(id) { board.channel = bloodcord.ChannelId { value: id.to_u64() } }
-    if table.get_str("emoji") is .Some(emoji) { board.emoji = emoji }
-    if table.get_str("${prefix}_emoji") is .Some(emoji) && emoji != "" { board.emoji = emoji }
+    if table.get_str("emoji") is .Some(emoji) { board.emoji = Emoji.parse(emoji) }
+    if table.get_str("${prefix}_emoji") is .Some(emoji) && emoji != "" { board.emoji = Emoji.parse(emoji) }
     if table.get_int("${prefix}_threshold") is .Some(count) { board.threshold = count }
     if board.other_threshold is .Some(_) && table.get_int("other_threshold") is .Some(count) { board.other_threshold = .Some(count) }
-    if table.get_array("excluded_emojis") is .Some(emojis) { board.excluded = strings(emojis) }
+    if table.get_array("excluded_emojis") is .Some(emojis) { board.excluded = [Emoji.parse(text) for text in strings(emojis)] }
 }
 
 priv fn integers(values: Vec<toml.Value>) -> Vec<i64> {

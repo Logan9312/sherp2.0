@@ -14,7 +14,7 @@ priv fn named(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Map<str, blo
 }
 
 test "the slash commands match the ones the Python bot registers" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoStore, Memory, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data() }) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoStore, NoCourses, Memory, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data() }) } {
         let expected = read_json<Manifest>("../shared/commands.json")?
         let ours = sort_commands(bloodcord.command_definitions()?, true)
         let guild = named(ours.guild)

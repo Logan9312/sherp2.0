@@ -222,7 +222,17 @@ def main():
         )
     if "Blood" in commands and not args.skip_build:
         subprocess.run(
-            ["blood", "build", "sherp.main", "-o", str(BUILD / "sherp-blood")],
+            [
+                "blood",
+                "build",
+                "sherp.main",
+                "--opt",
+                "3",
+                "--lto",
+                "full",
+                "-o",
+                str(BUILD / "sherp-blood"),
+            ],
             cwd=ROOT / "ports/blood",
             check=True,
         )

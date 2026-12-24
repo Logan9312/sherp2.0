@@ -1,0 +1,59 @@
+namespace sherp
+
+pub const COURSE_FILE: str = "data/ualberta.ca.json"
+
+@derive(std.Json)
+pub struct Course {
+    pub name: str,
+    pub faculty: str,
+    pub desc: Option<str>,
+    pub raw: Option<str>,
+}
+
+@derive(std.Json)
+pub struct Catalog { pub courses: Map<str, Map<str, Course>> }
+
+@derive(Copy)
+pub enum CourseDetail { Prerequisites, Description }
+
+pub shareable service Courses {
+    fn reply(detail: CourseDetail, department: str, course: str) -> str;
+}
+
+pub layer CoursesOnDemand(path: str): Courses needs { std.sys.Fs, std.Log } {
+    let loaded: std.sync.Shared<std.sync.Mutex<Option<Catalog>>> = std.sync.Shared.new_mutex<Option<Catalog>>(.None)
+
+    fn reply(detail: CourseDetail, department: str, course: str) -> str {
+        std.sync.Shared.with_mutex(loaded) { mut catalog =>
+            if catalog is .None { catalog = read_catalog(path) }
+            match catalog {
+                .Some(found) => found.reply(detail, department, course),
+                .None => "The course list is unavailable.",
+            }
+        }
+    }
+}
+
+priv fn read_catalog(path: str) -> Option<Catalog> needs { std.sys.Fs, std.Log } {
+    try { .Some(read_json<Catalog>(path)?) } catch {
+        _ => {
+            std.Log.error("couldn't read the course list from $path")
+            .None
+        },
+    }
+}
+
+pub fn Catalog.reply(x: Catalog, detail: CourseDetail, department: str, course: str) -> str {
+    let dept = std.text.upper(strip(department))
+    let code = std.text.upper(strip(course))
+    let .Some(courses) = x.courses.get_view(dept) else { return "Could not find **$dept**" }
+    let .Some(found) = courses.get_view(code) else { return "Could not find **$code** in the $dept department" }
+    let heading = "**$dept $code - ${found.name}**\n"
+    match detail {
+        .Prerequisites => "$heading${found.raw ?? "No prerequisites"}",
+        .Description => match found.desc {
+            .Some(desc) => "$heading${found.faculty}\n$desc",
+            .None => "There is no available course description for **$dept $code**.",
+        },
+    }
+}
