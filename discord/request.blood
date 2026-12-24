@@ -13,6 +13,10 @@ pub fn Request.from_interaction(interaction: bloodcord.Interaction) -> Request {
 
 pub fn Request.is_slash(x: Request) -> bool { x.source is .Slash(_) }
 
+pub fn Request.id(x: Request) -> u64 {
+    match x.source { .Message(event) => event.message.id.value, .Slash(interaction) => interaction.id.value }
+}
+
 pub fn Request.guild(x: Request) -> Option<bloodcord.GuildId> {
     match x.source { .Message(event) => event.guild_id, .Slash(interaction) => interaction.guild_id }
 }

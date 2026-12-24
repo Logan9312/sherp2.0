@@ -1,0 +1,42 @@
+namespace sherp
+
+priv const REMEMBERED_ARRIVALS: u64 = 64
+
+@derive(Copy, Eq, std.Show)
+priv struct Arrival { id: u64, at: u64 }
+
+@derive(Eq, std.Show)
+pub struct Activity { pub events: u64 = 0, pub ready_at: Option<u64> = .None, arrivals: Vec<Arrival> = [] }
+
+pub shareable service Vitals {
+    fn observe(event: bloodcord.Event);
+    fn activity() -> Activity;
+}
+
+pub layer VitalsInMemory: Vitals needs { std.sys.Clock } {
+    let kept: std.sync.Shared<std.sync.Mutex<Activity>> = std.sync.Shared.new_mutex<Activity>(Activity {})
+
+    fn observe(event: bloodcord.Event) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(kept) { mut activity => activity.remember(event, now) }
+    }
+
+    fn activity() -> Activity { std.sync.Shared.with_mutex(kept) { mut activity => activity.clone() } }
+}
+
+priv fn Activity.remember(mut x: Activity, event: bloodcord.Event, now: u64) {
+    x.events += 1
+    match event {
+        .Ready(_) => if x.ready_at is .None { x.ready_at = .Some(now) },
+        .MessageCreate(created) => x.remember_arrival(created.message.id.value, now),
+        .InteractionCreate(interaction) => x.remember_arrival(interaction.id.value, now),
+        _ => (),
+    }
+}
+
+priv fn Activity.remember_arrival(mut x: Activity, id: u64, at: u64) {
+    if x.arrivals.len() == REMEMBERED_ARRIVALS { let _ = try x.arrivals.remove(0) }
+    x.arrivals.push(Arrival { id, at })
+}
+
+pub fn Activity.arrived(x: Activity, id: u64) -> Option<u64> { x.arrivals.find({ arrival => arrival.id == id }).map({ move found => found.at }) }
