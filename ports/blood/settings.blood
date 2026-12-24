@@ -1,17 +1,5 @@
 namespace sherp
 
-pub struct Board {
-    pub kind: BoardKind,
-    pub label: str,
-    pub title: str,
-    pub channel: bloodcord.ChannelId,
-    pub emoji: Emoji,
-    pub threshold: i64,
-    pub other_threshold: Option<i64>,
-    pub excluded: Vec<Emoji>,
-    pub color: i64,
-}
-
 pub struct Settings {
     pub guilds: Vec<bloodcord.GuildId>,
     pub snipe_seconds: SnipeSeconds,
@@ -25,33 +13,9 @@ pub fn Settings.default() -> Settings {
         guilds: [bloodcord.GuildId { value: 402891511991369740 }],
         snipe_seconds: SnipeSeconds(10.0),
         database: "db/boards.db",
-        starboard: Board {
-            kind: .OnPhone,
-            label: "starboard",
-            title: "OnPhone Leaderboard",
-            channel: bloodcord.ChannelId { value: 1133260871049691257 },
-            emoji: Emoji.parse("<:OnPhone:1062142401973588039>"),
-            threshold: 3,
-            other_threshold: .Some(5),
-            excluded: [Emoji.parse("<:ban:939740396286791741>")],
-            color: 0x1f8b4c,
-        },
-        wall_of_shame: Board {
-            kind: .Ban,
-            label: "wall of shame",
-            title: "Wall of Shame Leaderboard",
-            channel: bloodcord.ChannelId { value: 1519463378903629824 },
-            emoji: Emoji.parse("<:ban:939740396286791741>"),
-            threshold: 3,
-            other_threshold: .None,
-            excluded: [],
-            color: 0x992d22,
-        },
+        starboard: starboard(),
+        wall_of_shame: wall_of_shame(),
     }
-}
-
-pub fn Settings.board(x: Settings, kind: BoardKind) -> Board {
-    match kind { .OnPhone => x.starboard.clone(), .Ban => x.wall_of_shame.clone() }
 }
 
 pub fn Settings.boards(x: Settings) -> Vec<Board> { [x.starboard.clone(), x.wall_of_shame.clone()] }

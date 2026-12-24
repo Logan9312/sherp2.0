@@ -27,7 +27,7 @@ priv fn course_answer(query: Vec<str>) -> str needs { Courses } {
     Courses.reply(if query[0] == "prereq" { .Prerequisites } else { .Description }, query[1], query[2])
 }
 
-priv fn reply_text(data: Data, message: str) -> str { match data.static_reply(message) { .Some(reply) => reply.to_owned(), .None => "" } }
+priv fn reply_text(replies: Replies, message: str) -> str { match replies.find(message) { .Some(reply) => reply.to_owned(), .None => "" } }
 
 priv fn unranked_scores() -> Vec<Score> {
     [Score { user: bloodcord.UserId { value: i + 1000 }, points: Points(((i * 73) % 61).to_i64() - 30) } for i in 0u64..1000]
@@ -37,6 +37,8 @@ priv fn memory_kib() -> Option<u64> needs { std.sys.Env } {
     if std.sys.Env.var("SHERP_BENCH_MEMORY") != .Some("1") { return .None }
     .Some((std.perf.rss_bytes() ?? 0) / 1024)
 }
+
+priv layer NoScores: Scores { fn scores(_board: BoardKind, _guild: bloodcord.GuildId) -> Vec<Score> { [] } }
 
 priv layer Offline: bloodcord.Rest {
     fn send(request: bloodcord.Request) -> str fails { bloodcord.ApiError } { fail .Transport { detail: "offline: ${request.path}" } }
@@ -52,10 +54,12 @@ priv fn load_workload() -> Workload needs { std.sys.Fs } fails { std.sys.IoError
 
 priv fn names(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Vec<str> { [command.name.clone() for command in commands] }
 
-priv fn offline_commands(settings: Settings, data: Data) -> Published
-    needs { bloodcord.Host } fails { bloodcord.ApiError, bloodcord.BadCommand } {
-    provide { Offline, Memory, NoLeaderboards, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, Bot(Sherp { settings: settings.clone(), data: data.clone(), has_leaderboards: true }) } {
-        sort_commands(bloodcord.command_definitions()?, true)
+priv fn offline_commands(sherp: Sherp) -> Published needs { bloodcord.Host } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    provide {
+        Offline, MembersInMemory, MessagesInMemory, CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads, NoScores,
+        SavedLeaderboards(sherp.settings.boards()), Bot(sherp),
+    } {
+        sherp.sorted_commands()?
     }
 }
 
@@ -69,11 +73,11 @@ pub fn benchmark(arguments: Vec<str>) needs { bloodcord.Host, sqlite.Native } fa
         "startup" => measure_startup(path)?,
         "verify" => verify_replies()?,
         "static" => {
-            let data = Data.load()?
+            let replies = Replies.load()?
             let inputs = load_workload()?.r#static
             let check: u64 = 0
             let started = std.perf.now_ns()
-            for i in 0..iterations { if data.static_reply(inputs[i % inputs.len()]) is .Some(_) { check += 1 } }
+            for i in 0..iterations { if replies.find(inputs[i % inputs.len()]) is .Some(_) { check += 1 } }
             print_timing(started, check)?
         },
         "course" => {
@@ -109,30 +113,29 @@ priv fn print_timing(started: u64, check: u64) needs { sqlite.Native, std.sys.En
 
 priv fn measure_startup(path: str) needs { bloodcord.Host, sqlite.Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, sqlite.Error, bloodcord.ApiError, bloodcord.BadCommand } {
-    let settings = Settings.load()?
-    let data = Data.load()?
+    let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
     let database = open_database(path)?
     defer close_database(move database)
-    let published = offline_commands(settings, data)?
+    let published = offline_commands(sherp)?
     print_json(Startup {
-        guilds: settings.guilds.len(),
-        commands: published.guild.len() + published.global.len(),
+        guilds: sherp.settings.guilds.len(),
+        commands: published.configured_servers.len() + published.everywhere.len(),
         rss_kib: memory_kib(),
     })?
 }
 
 priv fn verify_replies() needs { bloodcord.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, toml.Error, BadSetting, bloodcord.ApiError, bloodcord.BadCommand } {
-    let settings = Settings.load()?
-    let data = Data.load()?
+    let sherp = Sherp { settings: Settings.load()?, content: Content.load()? }
+    let guilds = sherp.settings.guilds
+    let published = offline_commands(sherp)?
     let work = load_workload()?
-    let sherp = Sherp { settings: settings.clone(), data: data.clone(), has_leaderboards: true, published: offline_commands(settings, data)? }
     print_json(Verification {
-        r#static: [reply_text(data, message) for message in work.r#static],
+        r#static: [reply_text(sherp.content.replies, message) for message in work.r#static],
         course: provide { CoursesOnDemand(COURSE_FILE.clone()) } { [course_answer(query) for query in work.course] },
         rank: [[entry.user.value.to_i64(), entry.points, entry.rank.to_i64()] for entry in rank_scores(unranked_scores(), .Some(bloodcord.UserId { value: 100001 }))],
-        guild: if settings.guilds.is_empty() { [] } else { names(sherp.commands_for(.Some(settings.guilds[0]))) },
-        global: names(sherp.commands_for(.None)),
+        guild: if guilds.is_empty() { [] } else { names(published.commands_for(.Some(guilds[0]), guilds)) },
+        global: names(published.commands_for(.None, guilds)),
     })?
 }
 

@@ -5,7 +5,7 @@ pub struct BoardWorker {
     unsaved: Map<bloodcord.MessageId, Post> = Map.new<bloodcord.MessageId, Post>(),
 }
 
-pub fn work_boards(events: std.sync.Channel<BoardEvent>, boards: Vec<Board>) needs { bloodcord.Rest, Store, Cache, std.Log } {
+pub fn work_boards(events: std.sync.Channel<BoardEvent>, boards: Vec<Board>) needs { bloodcord.Rest, Store, Members, bloodcord.Cache, std.Log } {
     let workers = [BoardWorker { board: board.clone() } for board in boards]
     loop {
         let event = try { events.recv()? } catch { std.sync.ChannelClosed { .. } => return }
@@ -15,7 +15,7 @@ pub fn work_boards(events: std.sync.Channel<BoardEvent>, boards: Vec<Board>) nee
     }
 }
 
-priv fn BoardWorker.handle(mut x: BoardWorker, event: BoardEvent) needs { bloodcord.Rest, Store, Cache, std.Log } fails { bloodcord.ApiError } {
+priv fn BoardWorker.handle(mut x: BoardWorker, event: BoardEvent) needs { bloodcord.Rest, Store, Members, bloodcord.Cache, std.Log } fails { bloodcord.ApiError } {
     match event {
         .ReactionAdded { spot, emoji, user, by_bot } => x.reaction_added(spot, emoji, user, by_bot)?,
         .ReactionRemoved { spot, emoji, user } => {
@@ -38,11 +38,11 @@ priv fn BoardWorker.handle(mut x: BoardWorker, event: BoardEvent) needs { bloodc
 }
 
 priv fn BoardWorker.reaction_added(mut x: BoardWorker, spot: Spot, emoji: Emoji, user: bloodcord.UserId, by_bot: bool)
-    needs { bloodcord.Rest, Store, Cache, std.Log } fails { bloodcord.ApiError } {
+    needs { bloodcord.Rest, Store, Members, bloodcord.Cache, std.Log } fails { bloodcord.ApiError } {
     if spot.channel == x.board.channel { return }
     let is_board_emoji = emoji == x.board.emoji
     let needed = x.board.threshold_for(emoji)
-    if needed is .None && !is_board_emoji || is_nsfw(spot.channel)? { return }
+    if needed is .None && !is_board_emoji || is_nsfw(spot.guild, spot.channel)? { return }
     let source = bloodcord.get_message(spot.channel, spot.message)?
     let .Some(count) = reaction_count(source, emoji) else { return }
     if is_board_emoji && !by_bot && source.author.id != user {
@@ -51,7 +51,7 @@ priv fn BoardWorker.reaction_added(mut x: BoardWorker, spot: Spot, emoji: Emoji,
     if needed is .Some(enough) && count >= enough { x.refresh_post(spot, source, emoji)? }
 }
 
-priv fn BoardWorker.recount(mut x: BoardWorker, spot: Spot, emoji: Emoji) needs { bloodcord.Rest, Store, Cache, std.Log } fails { bloodcord.ApiError } {
+priv fn BoardWorker.recount(mut x: BoardWorker, spot: Spot, emoji: Emoji) needs { bloodcord.Rest, Store, Members, bloodcord.Cache, std.Log } fails { bloodcord.ApiError } {
     if spot.channel == x.board.channel || x.board.threshold_for(emoji) is .None || x.find_post(spot.message) is .None { return }
     x.refresh_post(spot, bloodcord.get_message(spot.channel, spot.message)?, emoji)?
 }
@@ -83,7 +83,7 @@ priv fn BoardWorker.drop_post(mut x: BoardWorker, message: bloodcord.MessageId) 
 }
 
 priv fn BoardWorker.refresh_post(mut x: BoardWorker, spot: Spot, source: bloodcord.Message, emoji: Emoji)
-    needs { bloodcord.Rest, Store, Cache, std.Log } fails { bloodcord.ApiError } {
+    needs { bloodcord.Rest, Store, Members, bloodcord.Cache, std.Log } fails { bloodcord.ApiError } {
     let title = board_title(x.board, source)
     if title == "" { return x.drop_post(source.id)? }
     if x.find_post(source.id) is .Some(post) {
@@ -100,13 +100,6 @@ priv fn BoardWorker.refresh_post(mut x: BoardWorker, spot: Spot, source: bloodco
     bloodcord.add_my_message_reaction(post.channel, post.id, emoji.route())?
 }
 
-pub fn Board.threshold_for(x: Board, emoji: Emoji) -> Option<i64> needs { Cache } {
-    if x.excluded.contains(emoji) { return .None }
-    if emoji == x.emoji { return .Some(x.threshold) }
-    if emoji.custom_id() is .Some(id) && !Cache.can_use_emoji(id) { return .None }
-    x.other_threshold
-}
-
 priv fn log_store_error(result: Result<(), sqlite.Error>) needs { std.Log } {
     if result is .Err(err) { std.Log.error("board database: $err") }
 }
@@ -120,16 +113,17 @@ priv fn reaction_count(message: bloodcord.Message, emoji: Emoji) -> Option<i64> 
     .None
 }
 
-priv fn load_channel(id: bloodcord.ChannelId) -> CachedChannel needs { bloodcord.Rest, Cache } fails { bloodcord.ApiError } {
-    Cache.channel(id) ?? cached_channel(bloodcord.get_channel(id)?)
+priv fn is_nsfw(guild: bloodcord.GuildId, id: bloodcord.ChannelId) -> bool needs { bloodcord.Rest, bloodcord.Cache } fails { bloodcord.ApiError } {
+    let channel = load_channel(guild, id)?
+    let is_thread = channel.type is .AnnouncementThread | .PublicThread | .PrivateThread
+    if is_thread && channel.parent_id is .Some(parent) { load_channel(guild, parent)?.nsfw ?? false } else { channel.nsfw ?? false }
 }
 
-priv fn is_nsfw(id: bloodcord.ChannelId) -> bool needs { bloodcord.Rest, Cache } fails { bloodcord.ApiError } {
-    let channel = load_channel(id)?
-    match channel.parent { .Some(parent) => load_channel(parent)?.nsfw, .None => channel.nsfw }
+priv fn load_channel(guild: bloodcord.GuildId, id: bloodcord.ChannelId) -> bloodcord.Channel needs { bloodcord.Rest, bloodcord.Cache } fails { bloodcord.ApiError } {
+    bloodcord.Cache.channel(guild, id) ?? bloodcord.get_channel(id)?
 }
 
-pub fn board_title(board: Board, message: bloodcord.Message) -> str needs { Cache } {
+pub fn board_title(board: Board, message: bloodcord.Message) -> str needs { Members, bloodcord.Cache } {
     let counts: Vec<str> = []
     for reaction in message.reactions {
         let emoji = Emoji.received(reaction.emoji)

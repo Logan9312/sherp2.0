@@ -59,19 +59,16 @@ priv fn test_settings() -> Settings {
     settings
 }
 
-priv fn test_data() -> Data {
-    let replies = Map.new<str, str>()
-    replies.insert("?hello", "world")
+priv fn test_content() -> Content {
+    let fixed = Map.new<str, str>()
+    fixed.insert("?hello", "world")
     let photo = Photo { title: "Java", description: "Kotlin?", image: "https://example.com/java.jpg" }
-    Data {
-        replies,
-        pastas: ["pasta!"],
-        answers: ["Yes."],
-        kattis_book: "book",
-        problems: [["one"], ["two"], ["three"], ["four"]],
-        categories: Map.new<str, Vec<str>>(),
-        slogans: Map.new<str, Slogan>(),
+    Content {
+        replies: Replies { fixed, pastas: ["pasta!"] },
+        kattis: Kattis { book: "book", by_difficulty: [["one"], ["two"], ["three"], ["four"]], by_category: Map.new<str, Vec<str>>() },
+        slogans: Slogans { by_threshold: Map.new<str, Slogan>() },
         photos: Photos { bbq23: photo.clone(), bbq24: photo.clone(), bbq25: photo.clone(), bbq26: photo.clone(), beach: photo.clone(), java: photo },
+        eight_ball: EightBall { options: ["Yes."] },
     }
 }
 
@@ -81,10 +78,14 @@ priv fn play(events: Vec<(str, str)>, replies: Map<str, str>) -> Vec<Call>
     defer std.sync.Channel.release(move calls)
     let boards = std.sync.Channel.new<BoardEvent>(0)
     defer std.sync.Channel.release(move boards)
-    provide { FakeDiscord(calls, replies), FakeGateway(events), InOrder(boards), Memory, NoLeaderboards, NoCourses, RecentSnipes, NoDownloads, Bot(Sherp { settings: test_settings(), data: test_data(), has_leaderboards: false }) } {
-        bloodcord.run()?
-        std.sync.Channel.close(boards)
-        work_boards(boards, test_settings().boards())
+    provide { FakeDiscord(calls, replies), FakeGateway(events), MembersInMemory, MessagesInMemory, NoLeaderboards, NoCourses, RecentSnipes, NoDownloads } {
+        provide { bloodcord.Cached } {
+            provide { InOrder(boards), Bot(Sherp { settings: test_settings(), content: test_content() }) } {
+                bloodcord.run()?
+                std.sync.Channel.close(boards)
+                work_boards(boards, test_settings().boards())
+            }
+        }
     }
     drained(calls)
 }
@@ -104,21 +105,13 @@ test "a message command gets its reply" {
     }
 }
 
-test "help explains commands and rejects unknown ones" {
-    assert help_reply("snipe", false, true) == "```\nShow recently deleted messages.\n\n?snipe\n\n```"
-    assert help_reply("position", false, true) == "```\n?position\n\nPrivately show your place on the OnPhone leaderboard.\n\n```"
-    assert help_reply("position", false, false) == "No command called \"position\" found."
-    assert help_reply("sync", true, true) == "Command \"sync\" has no subcommands."
-    assert help_reply("<@5>", false, true) == "No command called \"<@\u{200b}5>\" found."
-}
-
 test "slash commands answer the interaction" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
         for (data, body) in [
             (r#"{"id":"1","name":"hello","type":1}"#, r#"{"type":4,"data":{"content":"world"}}"#),
             (r#"{"id":"1","name":"kattis","type":1,"options":[{"name":"problem","type":1,"options":[{"name":"difficulty","type":4,"value":2}]}]}"#, r#"{"type":4,"data":{"content":"https://open.kattis.com/problems/three"}}"#),
             (r#"{"id":"1","name":"course","type":1,"options":[{"name":"prereq","type":1,"options":[{"name":"department","type":3,"value":" cmput "},{"name":"course","type":3,"value":"174"}]}]}"#, r#"{"type":4,"data":{"content":"Could not find **CMPUT**"}}"#),
-            (r#"{"id":"1","name":"leaderboard","type":1}"#, r#"{"type":4,"data":{"content":"The leaderboard is unavailable.","flags":64}}"#),
+            (r#"{"id":"1","name":"8ball","type":1}"#, r#"{"type":4,"data":{"content":"Yes."}}"#),
         ] {
             let calls = play([("INTERACTION_CREATE", slash(data))], no_replies())?
             assert calls == [Call { method: .Post, path: "/interactions/1/t/callback", body: body.clone() }]
@@ -126,135 +119,19 @@ test "slash commands answer the interaction" {
     }
 }
 
-test "a deleted message can be sniped, but a purged one can't" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Memory, RecentSnipes, NoDownloads } {
-        for id in [20u64, 21] { Cache.observe(bloodcord.Event.from_dispatch("MESSAGE_CREATE", message_json(id, "secret $id"))) }
-        Cache.observe(bloodcord.Event.from_dispatch("MESSAGE_DELETE_BULK", r#"{"ids":["21"],"channel_id":"2","guild_id":"3"}"#))
-        let deleted = bloodcord.MessageDeleteEvent { id: bloodcord.MessageId { value: 20 }, channel_id: bloodcord.ChannelId { value: 2 } }
-        Cache.observe(.MessageDelete(deleted.clone()))
-        capture_deleted(deleted, SnipeSeconds(10.0))
-        assert Cache.message_count() == 0
-        let calls = std.sync.Channel.new<Call>(0)
-        defer std.sync.Channel.release(move calls)
-        let replies = no_replies()
-        replies.insert("Method.Post /channels/2/messages", message_json(30, ""))
-        provide { FakeDiscord(calls, replies) } {
-            for _ in 0..2 {
-                let request = Request.from_message(std.json.decode<bloodcord.MessageCreateEvent>(message_json(22, "?snipe"))?)
-                snipe(mut request)?
-            }
-        }
-        let sent = drained(calls)
-        assert sent.len() == 2
-        assert sent[0].body.contains("secret 20") && sent[0].body.contains("ada(ada)")
-        assert sent[1].body == r#"{"content":"Nothing found!"}"#
-    }
-}
-
-test "enough reactions post to the board, and deleting the message removes the post" {
-    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks, std.Log.Null } {
-        let database = open_database(":memory:")?
-        defer close_database(move database)
-        let replies = no_replies()
-        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":false}"#)
-        replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
-        replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
-        provide { Sqlite(database), SqliteScores(database) } {
-            let calls = play([("MESSAGE_REACTION_ADD", star(6, 20)), ("MESSAGE_REACTION_ADD", star(5, 20))], replies)?
-            let posts = calls.filter({ call => call.method != .Get })
-            assert [call.path.clone() for call in posts] == [
-                "/channels/80/messages",
-                "/channels/80/messages/90/reactions/%E2%AD%90/@me",
-                "/channels/80/messages/90",
-            ]
-            assert posts[0].body.contains("⭐ x **2** |<#2>") && posts[0].body.contains("https://discord.com/channels/3/2/20")
-            assert Scores.scores(.OnPhone, GUILD)? == [Score { user: person_id(5), points: Points(1) }, Score { user: person_id(6), points: Points(1) }]
-            let removed = play([("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#)], replies)?
-            assert removed == [Call { method: .Delete, path: "/channels/80/messages/90", body: "" }]
-            assert Store.post(MessageKey { board: .OnPhone, message: bloodcord.MessageId { value: 20 } })? == .None
-        }
-    }
-}
-
-test "without a database, board posts are remembered until they are dropped" {
+test "a command after ? runs once, and other words don't" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
-        let replies = no_replies()
-        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":false}"#)
-        replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
-        replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
-        let calls = play([("MESSAGE_REACTION_ADD", star(6, 20)), ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2"}"#)], replies)?
-        let last = calls[calls.len() - 1]
-        assert last.method == .Delete && last.path == "/channels/80/messages/90"
-    }
-}
-
-test "messages in age-restricted channels never reach a board" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
-        let replies = no_replies()
-        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":11,"parent_id":"7"}"#)
-        replies.insert("Method.Get /channels/7", r#"{"id":"7","type":0,"nsfw":true}"#)
-        let calls = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
-        assert [call.path.clone() for call in calls] == ["/channels/2", "/channels/7"]
-    }
-}
-
-test "board changes keep the order Discord sent them in" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Memory, FakeGateway([
-        ("MESSAGE_REACTION_ADD", star(4, 20)),
-        ("MESSAGE_REACTION_REMOVE_EMOJI", r#"{"channel_id":"2","guild_id":"3","message_id":"20","emoji":{"id":null,"name":"⭐"}}"#),
-        ("MESSAGE_REACTION_REMOVE", r#"{"user_id":"4","channel_id":"2","message_id":"20","guild_id":"3","emoji":{"id":null,"name":"⭐"},"burst":false,"type":0}"#),
-        ("MESSAGE_DELETE_BULK", r#"{"ids":["21","22"],"channel_id":"2","guild_id":"3"}"#),
-        ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#),
-    ]) } {
-        let boards = std.sync.Channel.new<BoardEvent>(0)
-        defer std.sync.Channel.release(move boards)
-        let sink = std.sync.Channel.new<bloodcord.Event>(0)
-        defer std.sync.Channel.release(move sink)
-        provide { InOrder(boards) } { bloodcord.Gateway.listen([], sink)? }
-        let user = bloodcord.UserId { value: 4 }
-        let queued: Vec<BoardEvent> = []
-        let _ = boards.drain(mut queued)
-        let spot = Spot { guild: GUILD, channel: bloodcord.ChannelId { value: 2 }, message: bloodcord.MessageId { value: 20 } }
-        let emoji = Emoji.Unicode("⭐")
-        assert queued == [
-            BoardEvent.ReactionAdded { spot, emoji: emoji.clone(), user, by_bot: false },
-            .EmojiCleared { spot, emoji: emoji.clone() },
-            .ReactionRemoved { spot, emoji, user },
-            .MessageDeleted(bloodcord.MessageId { value: 21 }),
-            .MessageDeleted(bloodcord.MessageId { value: 22 }),
-            .MessageDeleted(spot.message),
-        ]
-    }
-}
-
-test "only the newest 1000 messages stay cached" {
-    provide { Memory } {
-        for id in 1u64..=1005 { Cache.observe(bloodcord.Event.from_dispatch("MESSAGE_CREATE", message_json(id, "hi"))) }
-        Cache.observe(bloodcord.Event.from_dispatch("MESSAGE_UPDATE", message_json(1005, "edited")))
-        Cache.observe(bloodcord.Event.from_dispatch("MESSAGE_UPDATE", message_json(1, "too old")))
-        assert Cache.message_count() == 1000
-        for id in [5u64, 1005] { Cache.observe(bloodcord.Event.from_dispatch("MESSAGE_DELETE", "{\"id\":\"$id\",\"channel_id\":\"2\"}")) }
-        assert Cache.take_deleted(bloodcord.MessageId { value: 5 }) is .None
-        assert Cache.take_deleted(bloodcord.MessageId { value: 1005 }).map({ move found => found.message.content.clone() }) == .Some("edited")
-    }
-}
-
-test "a member the bot can't DM is told about the slash command" {
-    provide { std.sys.SystemFs, sqlite.Native, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.Log.Null } {
-        let database = open_database(":memory:")?
-        defer close_database(move database)
-        let calls = std.sync.Channel.new<Call>(0)
-        defer std.sync.Channel.release(move calls)
-        let replies = no_replies()
-        replies.insert("Method.Post /users/@me/channels", DISCORD_ERROR.clone())
-        replies.insert("Method.Post /channels/2/messages", message_json(31, ""))
-        provide { SqliteScores(database), Memory, FakeDiscord(calls, replies) } {
-            let event = std.json.decode<bloodcord.MessageCreateEvent>(message_json(22, "?position", ",\"guild_id\":\"3\""))?
-            let request = Request.from_message(event)
-            show_leaderboard(mut request, test_settings().starboard, .Position)?
+        for (message, answer) in [
+            ("?8ball will it pass", "Yes."),
+            ("?help snipe", "**?snipe**: Show recently deleted messages."),
+            ("?help <@5>", "There's no command called \\\"<@5>\\\"."),
+        ] {
+            let calls = play([("MESSAGE_CREATE", message_json(20, message))], no_replies())?
+            assert calls.len() == 1
+            assert calls[0].body.contains(answer)
         }
-        let sent = drained(calls)
-        assert [call.path.clone() for call in sent] == ["/users/@me/channels", "/channels/2/messages", "/channels/2/messages/31"]
-        assert sent[1].body.contains("Use `/position` to see your position privately.")
+        for message in ["? 8ball", "8ball", "?help", "?leaderboard", "?8balls"] {
+            assert play([("MESSAGE_CREATE", message_json(20, message))], no_replies())? == []
+        }
     }
 }

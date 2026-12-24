@@ -1,0 +1,60 @@
+namespace sherp
+
+@derive(Copy, Eq, std.Hash, std.Show)
+pub enum BoardKind { OnPhone, Ban }
+
+pub struct Board {
+    pub kind: BoardKind,
+    pub label: str,
+    pub title: str,
+    pub channel: bloodcord.ChannelId,
+    pub emoji: Emoji,
+    pub threshold: i64,
+    pub other_threshold: Option<i64>,
+    pub excluded: Vec<Emoji>,
+    pub color: i64,
+}
+
+pub fn starboard() -> Board {
+    Board {
+        kind: .OnPhone,
+        label: "starboard",
+        title: "OnPhone Leaderboard",
+        channel: bloodcord.ChannelId { value: 1133260871049691257 },
+        emoji: Emoji.parse("<:OnPhone:1062142401973588039>"),
+        threshold: 3,
+        other_threshold: .Some(5),
+        excluded: [Emoji.parse("<:ban:939740396286791741>")],
+        color: 0x1f8b4c,
+    }
+}
+
+pub fn wall_of_shame() -> Board {
+    Board {
+        kind: .Ban,
+        label: "wall of shame",
+        title: "Wall of Shame Leaderboard",
+        channel: bloodcord.ChannelId { value: 1519463378903629824 },
+        emoji: Emoji.parse("<:ban:939740396286791741>"),
+        threshold: 3,
+        other_threshold: .None,
+        excluded: [],
+        color: 0x992d22,
+    }
+}
+
+pub fn Board.threshold_for(x: Board, emoji: Emoji) -> Option<i64> needs { Members, bloodcord.Cache } {
+    if x.excluded.contains(emoji) { return .None }
+    if emoji == x.emoji { return .Some(x.threshold) }
+    if x.other_threshold is .None || emoji.custom_id() is .Some(id) && !can_use_emoji(id) { return .None }
+    x.other_threshold
+}
+
+priv fn can_use_emoji(id: bloodcord.EmojiId) -> bool needs { Members, bloodcord.Cache } {
+    for membership in Members.memberships() {
+        if bloodcord.Cache.guild(membership.guild) is .Some(guild) && guild.emojis.find({ emoji => emoji.id == id }) is .Some(emoji) {
+            return emoji.available != .Some(false) && (emoji.roles.is_empty() || emoji.roles.any { role => membership.my_roles.contains(role) })
+        }
+    }
+    false
+}

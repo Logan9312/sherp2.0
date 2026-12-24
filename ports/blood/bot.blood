@@ -1,116 +1,63 @@
 namespace sherp
 
-pub struct Published {
-    pub guild: Vec<bloodcord.ApplicationCommandCreate> = [],
-    pub global: Vec<bloodcord.ApplicationCommandCreate> = [],
+pub struct Content { pub replies: Replies, pub kattis: Kattis, pub slogans: Slogans, pub photos: Photos, pub eight_ball: EightBall }
+
+pub fn Content.load() -> Content needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    Content { replies: Replies.load()?, kattis: Kattis.load()?, slogans: Slogans.load()?, photos: Photos.load()?, eight_ball: EightBall.load()? }
 }
 
-pub struct Sherp { pub settings: Settings, pub data: Data, pub has_leaderboards: bool, pub published: Published = Published {} }
+pub struct Sherp { pub settings: Settings, pub content: Content, pub published: Published = Published {} }
 
-pub fn sort_commands(definitions: Vec<bloodcord.ApplicationCommandCreate>, has_leaderboards: bool) -> Published {
-    let published = Published {}
-    for command in definitions {
-        match SharedCommand.named(command.name) {
-            .Some(.Leaderboard { .. }) => if has_leaderboards { published.guild.push(command.clone()) },
-            .Some(_) => published.global.push(command.clone()),
-            .None => published.guild.push(command.clone()),
-        }
-    }
-    published
+bundle SharedNeeds = { bloodcord.Rest, Leaderboards, Snipes, std.sys.Fs, std.sys.Random, std.Log }
+
+priv fn Sherp.shared_commands(x: Sherp, mut on: SharedCommands) needs { SharedNeeds } fails { bloodcord.ApiError } {
+    Leaderboards.add(mut on)?
+    add_photos(mut on, x.content.photos)?
+    add_eight_ball(mut on, x.content.eight_ball)?
+    add_snipe(mut on)?
+    add_sync(mut on, x.published, x.settings.guilds)?
 }
 
-pub fn Sherp.commands_for(x: Sherp, guild: Option<bloodcord.GuildId>) -> Vec<bloodcord.ApplicationCommandCreate> {
-    let configured = x.settings.guilds
-    if guild is .Some(id) { return if configured.contains(id) { x.published.guild.clone() } else { [] } }
-    let commands = x.published.global.clone()
-    if configured.is_empty() { commands.append_cloned(x.published.guild) }
-    commands
+priv fn Sherp.known_commands(x: Sherp) -> Vec<SharedCommand> needs { SharedNeeds } fails { bloodcord.ApiError } {
+    let listing = SharedCommands.listing()
+    x.shared_commands(mut listing)?
+    listing.known
 }
 
-priv fn publish(sherp: Sherp, guild: Option<bloodcord.GuildId>) -> u64 needs { bloodcord.Rest, Cache } fails { bloodcord.ApiError } {
-    let application = Cache.application() ?? bloodcord.get_my_application()?.id
-    let commands = sherp.commands_for(guild)
-    match guild {
-        .Some(id) => bloodcord.bulk_set_guild_application_commands(application, id, commands)?.len(),
-        .None => bloodcord.bulk_set_application_commands(application, commands)?.len(),
-    }
+pub fn Sherp.sorted_commands(x: Sherp) -> Published needs { SharedNeeds, bloodcord.Handler } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    sort_commands(bloodcord.command_definitions()?, x.known_commands()?)
 }
 
-priv fn publish_to_guilds(sherp: Sherp) needs { bloodcord.Rest, Cache, std.Log } {
-    for guild in sherp.settings.guilds {
-        try { std.Log.info("published ${publish(sherp, .Some(guild))?} commands to $guild") } catch {
-            err => std.Log.error("couldn't publish commands to $guild: $err"),
-        }
-    }
-}
-
-priv fn sync(mut request: Request, sherp: Sherp) needs { bloodcord.Rest, Cache } fails { bloodcord.ApiError } {
-    request.defer_reply()?
-    request.reply("Synced ${publish(sherp, request.guild())?} commands")?
-}
-
-priv fn run_shared(mut request: Request, command: SharedCommand, sherp: Sherp)
-    needs { bloodcord.Rest, Leaderboards, Cache, Snipes, std.sys.Fs, std.sys.Random, std.Log } fails { bloodcord.ApiError } {
-    match command {
-        .Leaderboard { board, view } => Leaderboards.show(mut request, sherp.settings.board(board), view)?,
-        .Photo(snapshot) => send_photo(mut request, sherp.data.photos.of(snapshot))?,
-        .Sync => sync(mut request, sherp)?,
-        .EightBall => request.reply(choose(sherp.data.answers))?,
-        .Snipe => snipe(mut request)?,
-    }
-}
-
-priv fn answer_message(event: bloodcord.MessageCreateEvent, sherp: Sherp)
-    needs { bloodcord.Rest, Leaderboards, Cache, Snipes, std.sys.Fs, std.sys.Random, std.Log } fails { bloodcord.ApiError } {
-    let message = event.message
-    if message.author.bot == .Some(true) { return }
+priv fn Sherp.answer(x: Sherp, event: bloodcord.MessageCreateEvent) needs { SharedNeeds } fails { bloodcord.ApiError } {
+    if event.message.author.bot == .Some(true) { return }
+    forward_sherp_reply(event)?
+    let message = event.message.content
     let request = Request.from_message(event)
-    if event.guild_id is .None && message.author.id == SHERP { forward_sherp_reply(message)? }
-    if sherp.data.static_reply(message.content) is .Some(reply) { return request.reply(reply)? }
-    if message.content.contains("?pasta") { request.reply(choose(sherp.data.pastas))? }
-    if !message.content.starts_with("?") { return }
-    let name = first_word(message.content[1..])
-    if SharedCommand.named(name) is .Some(command) { return run_shared(mut request, command, sherp)? }
-    if name != "help" { return }
-    let words = strip(message.content[5..])
-    let topic = first_word(words)
-    if topic != "" { request.reply(help_reply(topic, topic != words, sherp.has_leaderboards))? }
+    if answer_with_reply(mut request, message, x.content.replies)? { return }
+    let .Some(name) = command_name(message) else { return }
+    if name == "help" { return answer_help(mut request, message, x.known_commands()?)? }
+    let asked = SharedCommands.asked_for(name, request)
+    x.shared_commands(mut asked)?
 }
 
-pub layer Bot(sherp: Sherp): bloodcord.Handler
-    needs { bloodcord.Rest, Leaderboards, Courses, Cache, Snipes, Downloads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log } {
+pub layer Bot(sherp: Sherp): bloodcord.Handler needs { SharedNeeds, Courses, RecentMessages, Downloads, std.sys.Clock } {
     fn commands(mut bot: bloodcord.Commands) fails { bloodcord.ApiError, bloodcord.BadCommand } {
-        let data = sherp.data
-        bot.route(PASTA) { slash => slash.reply(choose(data.pastas))? }?
-        bot.group(KATTIS) { kattis =>
-            kattis.route(KATTIS_BOOK) { slash => slash.reply(data.kattis_book)? }?
-            kattis.route(kattis_problem()) { slash => slash.reply(data.problem_reply(slash.options.difficulty))? }?
-            kattis.route(KATTIS_CATEGORY) { slash => slash.reply(data.category_reply(slash.options.category))? }?
-            kattis.route(KATTIS_RANK) { slash => slash.reply("https://open.kattis.com/ranklist")? }?
-            kattis.route(KATTIS_CONTESTS) { slash => slash.reply("https://open.kattis.com/problem-sources/")? }?
-        }
-        bot.group(COURSE) { course =>
-            course.route(PREREQ) { slash => slash.reply(Courses.reply(.Prerequisites, slash.options.department, slash.options.course))? }?
-            course.route(DESC) { slash => slash.reply(Courses.reply(.Description, slash.options.department, slash.options.course))? }?
-        }
-        bot.route(SHERPMAIL, send_sherpmail)?
-        bot.route(SHIP) { slash => ship(slash, data)? }?
-        for (name, reply) in data.replies.entries() {
-            if !name.starts_with("?") { continue }
-            let bare_name = name[1..].clone()
-            bot.route(plain_command(bare_name, "Run the $bare_name command.")) { slash => slash.reply(reply)? }?
-        }
-        for command in SHARED_COMMANDS {
-            bot.route(command.definition()) { slash =>
-                let request = Request.from_interaction(slash.interaction)
-                run_shared(mut request, command, sherp)?
+        add_replies(mut bot, sherp.content.replies)?
+        add_kattis(mut bot, sherp.content.kattis)?
+        add_courses(mut bot)?
+        add_sherpmail(mut bot)?
+        add_ship(mut bot, sherp.content.slogans)?
+        for command in sherp.known_commands()? {
+            bot.route(plain_command(command.name, command.description)) { slash =>
+                let asked = SharedCommands.asked_for(command.name, Request.from_interaction(slash.interaction))
+                sherp.shared_commands(mut asked)?
             }?
         }
     }
 
     fn events(mut on: bloodcord.Events) fails { bloodcord.ApiError } {
-        on.ready { _ready => publish_to_guilds(sherp) }
+        on.ready { ready => publish_to_servers(ready, sherp.published, sherp.settings.guilds) }
         on.message_delete { deleted => capture_deleted(deleted, sherp.settings.snipe_seconds) }
-        on.message_create { event => answer_message(event, sherp)? }
+        on.message_create { event => sherp.answer(event)? }
     }
 }

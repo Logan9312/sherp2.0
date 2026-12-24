@@ -1,0 +1,41 @@
+namespace sherp
+
+priv const BLUE: i64 = 3447003
+
+@derive(std.Json)
+pub struct Photo {
+    pub title: str,
+    pub description: str,
+    pub image: str,
+    pub file: str = "",
+}
+
+@derive(std.Json)
+pub struct Photos { pub bbq23: Photo, pub bbq24: Photo, pub bbq25: Photo, pub bbq26: Photo, pub beach: Photo, pub java: Photo }
+
+pub fn Photos.load() -> Photos needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { read_json<Photos>("ports/shared/photos.json")? }
+
+pub fn add_photos(mut on: SharedCommands, photos: Photos) needs { bloodcord.Rest, std.sys.Fs, std.Log } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "bbq23", description: "Post the BBQ 23 group photo." }) { mut request => send_photo(mut request, photos.bbq23)? }
+    on.route(SharedCommand { name: "bbq24", description: "Post the BBQ 24 group photo." }) { mut request => send_photo(mut request, photos.bbq24)? }
+    on.route(SharedCommand { name: "bbq25", description: "Post the BBQ 25 group photo." }) { mut request => send_photo(mut request, photos.bbq25)? }
+    on.route(SharedCommand { name: "bbq26", description: "Post the BBQ 26 group photo." }) { mut request => send_photo(mut request, photos.bbq26)? }
+    on.route(SharedCommand { name: "beach", description: "Post the server beach image." }) { mut request => send_photo(mut request, photos.beach)? }
+    on.route(SharedCommand { name: "java", description: "Have you tried Kotlin?" }) { mut request => send_photo(mut request, photos.java)? }
+}
+
+priv fn send_photo(mut request: Request, photo: Photo) needs { bloodcord.Rest, std.sys.Fs, std.Log } fails { bloodcord.ApiError } {
+    let files: Vec<bloodcord.Upload> = []
+    if photo.file != "" {
+        let path = "attachments/${photo.file}"
+        let data = try { std.sys.Fs.read(path)? } catch { err => return std.Log.error("couldn't read $path: $err") }
+        files.push(bloodcord.Upload { filename: photo.file.clone(), data })
+    }
+    let embed = bloodcord.Embed {
+        title: photo.title.clone(),
+        description: photo.description.clone(),
+        color: .Some(BLUE),
+        image: embed_image(photo.image),
+    }
+    request.send(bloodcord.MessageCreate { embeds: [embed] }, files)?
+}

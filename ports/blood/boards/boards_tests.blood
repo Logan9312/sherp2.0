@@ -1,0 +1,178 @@
+namespace sherp
+
+test "points read like Python's thousands separators" {
+    for (points, text) in [(0i64, "0 pts"), (1, "1 pt"), (-1, "-1 pt"), (999, "999 pts"), (-1234, "-1,234 pts"), (1234567, "1,234,567 pts")] {
+        assert points_text(points) == text
+    }
+}
+
+test "tied scores share a rank" {
+    let ranked = rank_scores([Score { user: person_id(9), points: Points(2) }, Score { user: person_id(4), points: Points(5) }, Score { user: person_id(3), points: Points(2) }], .Some(person_id(7)))
+    assert ranked == [
+        Ranked { user: person_id(4), points: Points(5), rank: 1 },
+        Ranked { user: person_id(3), points: Points(2), rank: 2 },
+        Ranked { user: person_id(9), points: Points(2), rank: 2 },
+        Ranked { user: person_id(7), points: Points(0), rank: 4 },
+    ]
+}
+
+test "a position shows the five people either side" {
+    provide { MembersInMemory } {
+        let scores = [Score { user: person_id(i), points: Points(100 - i.to_i64()) } for i in 1u64..=30]
+        let embed = position_embed(test_settings().starboard, GUILD, scores, bloodcord.UserId { value: 15 })
+        let lines = embed.description.lines()
+        assert lines[0] == "⭐ You are **#15** of 30 with **85 pts**."
+        assert lines.len() == 13
+        assert lines[2] == "**10.** <@10> — 90 pts"
+        assert lines[7] == "**15. <@15> — 85 pts** ← you"
+        assert lines[12] == "**20.** <@20> — 80 pts"
+    }
+}
+
+priv fn person_id(id: u64) -> bloodcord.UserId { bloodcord.UserId { value: id } }
+
+test "ranking orders by points and then by user" {
+    let scores: Vec<Score> = []
+    let seed: u64 = 7
+    for _ in 0..3000 {
+        seed = (seed * 48271) % 2147483647
+        scores.push(Score { user: person_id(seed * 1000003), points: Points((seed % 97).to_i64() - 48) })
+    }
+    let expected = scores.clone()
+    expected.sort_by({ a, b => if a.points == b.points { std.Ord.cmp(a.user.value, b.user.value) } else { std.Ord.cmp<i64>(b.points, a.points) } })
+    let ranked = rank_scores(scores, .None)
+    assert [Score { user: entry.user, points: entry.points } for entry in ranked] == expected
+    assert rank_scores([], .None) == []
+}
+
+test "a renamed custom emoji is still the same emoji" {
+    let configured = Emoji.parse("<:ban:939740396286791741>")
+    let renamed = Emoji.received(bloodcord.PartialEmoji { id: .Some(bloodcord.EmojiId { value: 939740396286791741 }), name: .Some("banned") })
+    assert configured == renamed
+    assert renamed.text() == "<:banned:939740396286791741>" && renamed.route() == "banned:939740396286791741"
+    assert Emoji.parse("<a:party:5>").text() == "<a:party:5>"
+    assert configured != Emoji.parse("<:ban:5>")
+    for text in ["⭐", "<:ban:x>", ":ban:"] { assert Emoji.parse(text) == .Unicode(text.clone()) }
+}
+
+priv fn tidy(sql: str) -> str {
+    let lines = [line.trim().clone() for line in sql.lines() if !line.starts_with("--") && line.trim() != ""]
+    std.text.join(lines, "\n")
+}
+
+priv fn matches_file<P>(script: Script<P>, file: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let shared = std.sys.Fs.read_text("../shared/$file")?
+    tidy("${std.text.join(script.statements, ";\n\n")};") == tidy(shared)
+}
+
+test "the built-in SQL matches the scripts the other ports use" {
+    provide { std.sys.SystemFs } {
+        assert matches_file(SCHEMA, "schema.sql")?
+        assert matches_file(ADD_REACTION, "add_reaction.sql")?
+        assert matches_file(REMOVE_REACTIONS, "remove_reactions.sql")?
+        assert matches_file(MARK_BOARDED, "mark_boarded.sql")?
+        assert matches_file(FORGET_PENDING, "forget_pending.sql")?
+    }
+}
+
+test "damaged database rows are reported instead of read as zero" {
+    provide { std.sys.SystemFs, sqlite.Native } {
+        let database = open_database(":memory:")?
+        defer close_database(move database)
+        for bad in ["'x', 1", "1, 'x'", "-1, 1", "1, 999999999999999"] {
+            std.sync.Shared.with_mutex(database) { mut db =>
+                db.run("DELETE FROM scores", [])?
+                db.run("INSERT INTO scores (board, guild_id, user_id, score) VALUES ('ban', 3, $bad)", [])?
+            }
+            provide { SqliteScores(database) } {
+                let read = try Scores.scores(.Ban, GUILD)
+                assert read is .Err(_)
+            }
+        }
+    }
+}
+
+test "enough reactions post to the board, and deleting the message removes the post" {
+    provide { std.sys.Host, sqlite.Native, std.tasks.PoolTasks, std.Log.Null } {
+        let database = open_database(":memory:")?
+        defer close_database(move database)
+        let replies = no_replies()
+        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":false}"#)
+        replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
+        replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
+        provide { Sqlite(database), SqliteScores(database) } {
+            let calls = play([("MESSAGE_REACTION_ADD", star(6, 20)), ("MESSAGE_REACTION_ADD", star(5, 20))], replies)?
+            let posts = calls.filter({ call => call.method != .Get })
+            assert [call.path.clone() for call in posts] == [
+                "/channels/80/messages",
+                "/channels/80/messages/90/reactions/%E2%AD%90/@me",
+                "/channels/80/messages/90",
+            ]
+            assert posts[0].body.contains("⭐ x **2** |<#2>") && posts[0].body.contains("https://discord.com/channels/3/2/20")
+            assert Scores.scores(.OnPhone, GUILD)? == [Score { user: person_id(5), points: Points(1) }, Score { user: person_id(6), points: Points(1) }]
+            let removed = play([("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#)], replies)?
+            assert removed == [Call { method: .Delete, path: "/channels/80/messages/90", body: "" }]
+            assert Store.post(MessageKey { board: .OnPhone, message: bloodcord.MessageId { value: 20 } })? == .None
+        }
+    }
+}
+
+test "without a database, board posts are remembered until they are dropped" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        let replies = no_replies()
+        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":0,"nsfw":false}"#)
+        replies.insert("Method.Get /channels/2/messages/20", starred(20, 2))
+        replies.insert("Method.Post /channels/80/messages", message_json(90, "").replace("\"channel_id\":\"2\"", "\"channel_id\":\"80\""))
+        let calls = play([("MESSAGE_REACTION_ADD", star(6, 20)), ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2"}"#)], replies)?
+        let last = calls[calls.len() - 1]
+        assert last.method == .Delete && last.path == "/channels/80/messages/90"
+    }
+}
+
+test "messages in age-restricted channels never reach a board" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PostsInMemory } {
+        let replies = no_replies()
+        replies.insert("Method.Get /channels/2", r#"{"id":"2","type":11,"parent_id":"7"}"#)
+        replies.insert("Method.Get /channels/7", r#"{"id":"7","type":0,"nsfw":true}"#)
+        let calls = play([("MESSAGE_REACTION_ADD", star(6, 20))], replies)?
+        assert [call.path.clone() for call in calls] == ["/channels/2", "/channels/7"]
+    }
+}
+
+test "a member the bot can't DM is told about the slash command" {
+    provide { std.sys.SystemFs, sqlite.Native, std.tasks.Tasks.Deterministic, std.tasks.SimClock, std.Log.Null } {
+        let database = open_database(":memory:")?
+        defer close_database(move database)
+        let calls = std.sync.Channel.new<Call>(0)
+        defer std.sync.Channel.release(move calls)
+        let replies = no_replies()
+        replies.insert("Method.Post /users/@me/channels", DISCORD_ERROR.clone())
+        replies.insert("Method.Post /channels/2/messages", message_json(31, ""))
+        provide { SqliteScores(database), MembersInMemory, FakeDiscord(calls, replies) } {
+            let event = std.json.decode<bloodcord.MessageCreateEvent>(message_json(22, "?position", ",\"guild_id\":\"3\""))?
+            let request = Request.from_message(event)
+            show_leaderboard(mut request, test_settings().starboard, .Position)?
+        }
+        let sent = drained(calls)
+        assert [call.path.clone() for call in sent] == ["/users/@me/channels", "/channels/2/messages", "/channels/2/messages/31"]
+        assert sent[1].body.contains("Use `/position` to see your position privately.")
+    }
+}
+
+test "role-locked and unavailable emojis can't be used" {
+    let server = r#"{"id":"3","name":"Test","icon":null,"splash":null,"discovery_splash":null,"owner_id":"1","afk_channel_id":null,"afk_timeout":300,"verification_level":0,"default_message_notifications":0,"explicit_content_filter":0,"roles":[],"emojis":[{"id":"11","name":"x","roles":[],"available":true},{"id":"12","name":"x","roles":["21"],"available":true},{"id":"13","name":"x","roles":["22"],"available":true},{"id":"14","name":"x","roles":[],"available":false}],"features":[],"mfa_level":0,"application_id":null,"system_channel_id":null,"system_channel_flags":0,"rules_channel_id":null,"vanity_url_code":null,"description":null,"banner":null,"premium_tier":0,"preferred_locale":"en-US","public_updates_channel_id":null,"nsfw":false,"nsfw_level":0,"premium_progress_bar_enabled":false,"safety_alerts_channel_id":null,"joined_at":"2026-01-01T00:00:00Z","large":false,"member_count":1,"voice_states":[],"members":[],"channels":[],"threads":[],"presences":[],"stage_instances":[],"guild_scheduled_events":[],"soundboard_sounds":[]}"#
+    provide { std.sys.Host, std.tasks.PoolTasks, OnlyMembership, FakeGateway([("GUILD_CREATE", server.clone())]) } {
+        provide { bloodcord.Cached } {
+            let sink = std.sync.Channel.new<bloodcord.Event>(0)
+            defer std.sync.Channel.release(move sink)
+            bloodcord.Gateway.listen([], sink)?
+            assert [can_use_emoji(bloodcord.EmojiId { value: id }) for id in 11u64..=15] == [true, true, false, false, false]
+        }
+    }
+}
+
+priv layer OnlyMembership: Members {
+    fn observe(_event: bloodcord.Event) { () }
+    fn name(_guild: bloodcord.GuildId, _user: bloodcord.UserId) -> Option<str> { .None }
+    fn memberships() -> Vec<Membership> { [Membership { guild: GUILD, my_roles: [bloodcord.RoleId { value: 21 }] }] }
+}

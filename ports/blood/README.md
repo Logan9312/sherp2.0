@@ -20,6 +20,14 @@ Slash commands sync to the configured guilds at startup. Use `?sync` in a DM
 with the bot to publish its global commands. An empty guild list places all
 slash commands in the global scope.
 
+Each folder is one feature with its commands, data and tests. `bot.blood` puts
+them together and `main.blood` picks the layers. `discord/` holds what the
+features share, such as commands that work as both `?name` and `/name`.
+
+Unlike the Python bot, `?help` answers in one line, `?` commands don't fold
+unusual Unicode letters or spaces, and the leaderboard commands don't exist when
+the board database can't be opened.
+
 Run the tests with `blood test` in `ports/blood`.
 
 To compare with Python on Linux, install GNU time and run the offline workloads.

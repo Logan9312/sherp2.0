@@ -1,0 +1,66 @@
+namespace sherp
+
+priv const SHERP: bloodcord.UserId = bloodcord.UserId { value: 212613981465083906 }
+priv const SHERP_REPLIES: bloodcord.ChannelId = bloodcord.ChannelId { value: 1183281507842924645 }
+priv const YELLOW: i64 = 0xf1c40f
+priv const GREEN: i64 = 0x2ecc71
+priv const MAIL_FOOTER: str = "Another task completed by the Sherpmail distribution system."
+priv const MAIL_ERROR: str = "❌ An unexpected error has occurred!"
+
+@derive(bloodcord.Options)
+priv struct Mail { msg: str }
+
+priv const SHERPMAIL: bloodcord.Command<Mail> = bloodcord.Command {
+    name: "sherpmail",
+    description: "Leave a message directly to Sherp's DMs",
+    options: Mail.options(msg: .{ description: "The message you would like to leave for Sherp (be respectful)" }),
+}
+
+pub fn add_sherpmail(mut bot: bloodcord.Commands) needs { bloodcord.Rest, std.Log } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    bot.route(SHERPMAIL, send_sherpmail)?
+}
+
+priv fn send_sherpmail(command: bloodcord.SlashCommand<Mail>) needs { bloodcord.Rest, std.Log } fails { bloodcord.ApiError } {
+    let .Some(user) = command.interaction.sender() else { return }
+    let request = Request.from_interaction(command.interaction)
+    request.defer_reply()?
+    let footer = "From: ${user_tag(user)} | UID: ${user.id}"
+    let incoming = mail_embed("📬 You've got mail! **@${user.username}** sent you the following:", command.options.msg, footer, YELLOW)
+    try { send_dm(SHERP, bloodcord.MessageCreate { embeds: [incoming] })? } catch {
+        err => {
+            std.Log.error("couldn't deliver sherpmail: $err")
+            return request.reply(MAIL_ERROR)?
+        },
+    }
+    let receipt = mail_embed("📫 Outgoing! The following message has been mailed to Sherp:", command.options.msg, footer, GREEN)
+    request.send(bloodcord.MessageCreate { embeds: [receipt] })?
+}
+
+pub fn forward_sherp_reply(event: bloodcord.MessageCreateEvent) needs { bloodcord.Rest, std.Log } fails { bloodcord.ApiError } {
+    let message = event.message
+    if event.guild_id is .Some(_) || message.author.id != SHERP { return }
+    let receipt = bloodcord.MessageCreate {
+        message_reference: .Some(reply_to(message)),
+        allowed_mentions: .Some(bloodcord.AllowedMentions {}),
+    }
+    try {
+        let incoming = mail_embed("📬 You've got mail! This is what Sherp said:", message.content, MAIL_FOOTER, YELLOW)
+        let _ = bloodcord.create_message(SHERP_REPLIES, bloodcord.MessageCreate { embeds: [incoming] })?
+        receipt.embeds = [mail_embed("📫 Outgoing! The following reply was sent:", message.content, MAIL_FOOTER, GREEN)]
+    } catch {
+        err => {
+            std.Log.error("couldn't forward Sherp's reply: $err")
+            receipt.content = MAIL_ERROR
+        },
+    }
+    let _ = bloodcord.create_message(message.channel_id, receipt)?
+}
+
+priv fn mail_embed(title: str, message: str, footer: str, color: i64) -> bloodcord.Embed {
+    bloodcord.Embed {
+        title: title.clone(),
+        description: message.clone(),
+        color: .Some(color),
+        footer: .Some(bloodcord.EmbedFooter { text: footer.clone() }),
+    }
+}

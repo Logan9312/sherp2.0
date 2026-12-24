@@ -1,0 +1,48 @@
+namespace sherp
+
+priv const PASTA: bloodcord.Command<()> = bloodcord.Command {
+    name: "pasta",
+    description: "Send a random copypasta.",
+    options: bloodcord.no_options(),
+}
+
+pub struct Replies { pub fixed: Map<str, str>, pub pastas: Vec<str> }
+
+pub fn Replies.load() -> Replies needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    Replies { fixed: read_json<Map<str, str>>("data/commands.json")?, pastas: read_json<Vec<str>>("data/copypasta.json")? }
+}
+
+pub fn Replies.find(x: Replies, message: str) -> Option<view str> from { x } {
+    let command = std.text.trim_view(message)
+    if !command.starts_with("?") { return .None }
+    let .Some(at) = x.position(command) else { return .None }
+    .Some(x.fixed.values_view()[at])
+}
+
+priv fn Replies.position(x: Replies, command: str) -> Option<u64> {
+    for byte in std.bytes.of_str(command).view_of() {
+        if std.text.is_ascii_upper(byte) {
+            let lowered = std.text.ascii_lower_str(command)
+            return x.fixed.index_of_opt(lowered)
+        }
+    }
+    x.fixed.index_of_opt(command)
+}
+
+pub fn answer_with_reply(mut request: Request, message: str, replies: Replies) -> bool needs { bloodcord.Rest, std.sys.Random } fails { bloodcord.ApiError } {
+    if replies.find(message) is .Some(reply) {
+        request.reply(reply)?
+        return true
+    }
+    if message.contains("?pasta") { request.reply(choose(replies.pastas))? }
+    false
+}
+
+pub fn add_replies(mut bot: bloodcord.Commands, replies: Replies) needs { bloodcord.Rest, std.sys.Random } fails { bloodcord.ApiError, bloodcord.BadCommand } {
+    bot.route(PASTA) { slash => slash.reply(choose(replies.pastas))? }?
+    for (command, reply) in replies.fixed.entries() {
+        if !command.starts_with("?") { continue }
+        let name = command[1..].clone()
+        bot.route(plain_command(name, "Run the $name command.")) { slash => slash.reply(reply)? }?
+    }
+}

@@ -1,18 +1,16 @@
 namespace sherp
 
-priv const CACHED_EVENTS: [str; 21] = [
+priv const ORDERED_EVENTS: [str; 15] = [
     "READY", "MESSAGE_CREATE", "MESSAGE_UPDATE", "MESSAGE_DELETE", "MESSAGE_DELETE_BULK",
     "MESSAGE_REACTION_ADD", "MESSAGE_REACTION_REMOVE", "MESSAGE_REACTION_REMOVE_ALL", "MESSAGE_REACTION_REMOVE_EMOJI",
-    "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "THREAD_CREATE", "THREAD_UPDATE",
-    "GUILD_CREATE", "GUILD_DELETE", "GUILD_EMOJIS_UPDATE",
-    "GUILD_MEMBERS_CHUNK", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE", "GUILD_MEMBER_UPDATE",
+    "GUILD_CREATE", "GUILD_DELETE", "GUILD_MEMBERS_CHUNK", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE", "GUILD_MEMBER_UPDATE",
 ]
 
 /// Bloodcord handles events at the same time, so anything that depends on their order happens here first.
-pub layer InOrder(boards: std.sync.Channel<BoardEvent>): bloodcord.Gateway needs { bloodcord.Gateway, Cache, std.tasks.Tasks } {
+pub layer InOrder(boards: std.sync.Channel<BoardEvent>): bloodcord.Gateway needs { bloodcord.Gateway, Members, RecentMessages, std.tasks.Tasks } {
     fn listen(handled_events: Vec<str>, sink: std.sync.Channel<bloodcord.Event>) fails { bloodcord.GatewayError } {
         let wanted = handled_events.clone()
-        for name in CACHED_EVENTS { if !wanted.contains(name) { wanted.push(name.clone()) } }
+        for name in ORDERED_EVENTS { if !wanted.contains(name) { wanted.push(name.clone()) } }
         let arriving = std.sync.Channel.new<bloodcord.Event>(0)
         defer std.sync.Channel.release(move arriving)
         scope {
@@ -32,10 +30,11 @@ pub layer InOrder(boards: std.sync.Channel<BoardEvent>): bloodcord.Gateway needs
 }
 
 priv fn pass_on(arriving: std.sync.Channel<bloodcord.Event>, boards: std.sync.Channel<BoardEvent>, sink: std.sync.Channel<bloodcord.Event>)
-    needs { bloodcord.Gateway, Cache } {
+    needs { bloodcord.Gateway, Members, RecentMessages } {
     loop {
         let event = try { arriving.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        Cache.observe(event)
+        Members.observe(event)
+        RecentMessages.observe(event)
         for change in board_events(event) { let _ = boards.try_send(change.clone()) }
         if event is .GuildCreate(created) {
             bloodcord.Gateway.send_command(.RequestGuildMembers(bloodcord.GuildMembersRequest { guild_id: created.guild.id, query: .Some("") }))

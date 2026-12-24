@@ -1,0 +1,47 @@
+namespace sherp
+
+@derive(Copy, Eq, std.Show)
+pub enum Audience { ConfiguredServers, Everywhere }
+
+@derive(Eq, std.Show)
+pub struct SharedCommand { pub name: str, pub description: str, pub audience: Audience = .Everywhere }
+
+priv enum Asked { ForTheList, For { name: str, request: Request }, Answered }
+
+/// Commands that work as both `?name` and `/name`.
+pub struct SharedCommands { asked: Asked, pub known: Vec<SharedCommand> = [] }
+
+pub fn SharedCommands.listing() -> SharedCommands { SharedCommands { asked: .ForTheList } }
+
+pub fn SharedCommands.asked_for(name: str, request: Request) -> SharedCommands {
+    SharedCommands { asked: .For { name: name.clone(), request: request.clone() } }
+}
+
+@inline
+pub fn SharedCommands.route(mut x: SharedCommands, command: SharedCommand, run: |mut Request| -> () from { run } fails E) fails E {
+    if x.asked is .ForTheList { return x.known.push(command.clone()) }
+    if x.take_request(command.name) is .Some(found) {
+        let request = found.clone()
+        run(mut request)?
+    }
+}
+
+priv fn SharedCommands.take_request(mut x: SharedCommands, command: str) -> Option<Request> {
+    let .For { name, request } = x.asked else { return .None }
+    if name != command { return .None }
+    let taken = request.clone()
+    x.asked = .Answered
+    .Some(taken)
+}
+
+pub fn find_command(commands: Vec<SharedCommand>, name: str) -> Option<SharedCommand> { commands.find { command => command.name == name } }
+
+pub fn plain_command(name: str, description: str) -> bloodcord.Command<()> {
+    bloodcord.Command { name: name.clone(), description: description.clone(), options: bloodcord.no_options() }
+}
+
+pub fn command_name(message: str) -> Option<str> {
+    if !message.starts_with("?") { return .None }
+    let (start, end) = std.text.next_word(message, 1)
+    if start == 1 && end > start { .Some(message[start..end].clone()) } else { .None }
+}

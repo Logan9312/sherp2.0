@@ -1,0 +1,10 @@
+namespace sherp
+
+@derive(std.Json)
+pub struct EightBall { pub options: Vec<str> }
+
+pub fn EightBall.load() -> EightBall needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { read_json<EightBall>("data/8ball.json")? }
+
+pub fn add_eight_ball(mut on: SharedCommands, ball: EightBall) needs { bloodcord.Rest, std.sys.Random } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "8ball", description: "Ask the magic 8 ball." }) { mut request => request.reply(choose(ball.options))? }
+}

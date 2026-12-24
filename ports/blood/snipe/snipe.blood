@@ -52,8 +52,8 @@ priv fn take_channel(mut all: Vec<Sniped>, channel: bloodcord.ChannelId, now: u6
     taken
 }
 
-pub fn capture_deleted(deleted: bloodcord.MessageDeleteEvent, seconds: SnipeSeconds) needs { Cache, Downloads, Snipes, std.sys.Clock, std.Log } {
-    let .Some(message) = Cache.take_deleted(deleted.id) else { return }
+pub fn capture_deleted(deleted: bloodcord.MessageDeleteEvent, seconds: SnipeSeconds) needs { RecentMessages, Downloads, Snipes, std.sys.Clock, std.Log } {
+    let .Some(message) = RecentMessages.take_deleted(deleted.id) else { return }
     let files: Vec<bloodcord.Upload> = []
     for attachment in message.message.attachments {
         try { files.push(bloodcord.Upload { filename: attachment.filename.clone(), data: download(attachment)? }) } catch {
@@ -68,14 +68,6 @@ priv fn download(attachment: bloodcord.Attachment) -> Vec<u8> needs { Downloads 
     try { Downloads.fetch(attachment.proxy_url)? } catch { DownloadFailed { .. } => Downloads.fetch(attachment.url)? }
 }
 
-priv fn member_avatar_url(event: bloodcord.MessageCreateEvent) -> str {
-    let user = event.message.author.id
-    if event.guild_id is .Some(guild) && event.member is .Some(member) && member.avatar is .Some(hash) {
-        return "https://cdn.discordapp.com/guilds/$guild/users/$user/avatars/$hash.${image_format(hash)}?size=1024"
-    }
-    avatar_url(event.message.author)
-}
-
 priv fn sniped_reply(sniped: Sniped) -> bloodcord.MessageCreate {
     let author = sniped.message.message.author
     let nick: Option<str> = if sniped.message.member is .Some(member) { member.nick.clone() } else { .None }
@@ -88,12 +80,16 @@ priv fn sniped_reply(sniped: Sniped) -> bloodcord.MessageCreate {
         }),
     }]
     for file in sniped.files {
-        if embeds.len() < 10 { embeds.push(bloodcord.Embed { image: embed_image(.Some("attachment://${file.filename}")) }) }
+        if embeds.len() < 10 { embeds.push(bloodcord.Embed { image: embed_image("attachment://${file.filename}") }) }
     }
     bloodcord.MessageCreate { embeds }
 }
 
-pub fn snipe(mut request: Request) needs { bloodcord.Rest, Snipes } fails { bloodcord.ApiError } {
+pub fn add_snipe(mut on: SharedCommands) needs { bloodcord.Rest, Snipes } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "snipe", description: "Show recently deleted messages." }) { mut request => snipe(mut request)? }
+}
+
+priv fn snipe(mut request: Request) needs { bloodcord.Rest, Snipes } fails { bloodcord.ApiError } {
     request.defer_reply()?
     let sniped = Snipes.take(request.channel())
     if sniped.is_empty() { return request.reply("Nothing found!")? }

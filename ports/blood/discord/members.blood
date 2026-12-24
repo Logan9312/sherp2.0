@@ -1,0 +1,64 @@
+namespace sherp
+
+priv struct KnownServer { names: Map<bloodcord.UserId, str> = Map.new<bloodcord.UserId, str>(), my_roles: Vec<bloodcord.RoleId> = [] }
+
+pub struct KnownMembers { me: Option<bloodcord.UserId> = .None, servers: Map<bloodcord.GuildId, KnownServer> = Map.new<bloodcord.GuildId, KnownServer>() }
+
+@derive(Eq, std.Show)
+pub struct Membership { pub guild: bloodcord.GuildId, pub my_roles: Vec<bloodcord.RoleId> }
+
+pub shareable service Members {
+    fn observe(event: bloodcord.Event);
+    fn name(guild: bloodcord.GuildId, user: bloodcord.UserId) -> Option<str>;
+    fn memberships() -> Vec<Membership>;
+}
+
+pub layer MembersInMemory: Members {
+    let known: std.sync.Shared<std.sync.Mutex<KnownMembers>> = std.sync.Shared.new_mutex<KnownMembers>(KnownMembers {})
+
+    fn observe(event: bloodcord.Event) { std.sync.Shared.with_mutex(known) { mut members => members.remember(event) } }
+
+    fn name(guild: bloodcord.GuildId, user: bloodcord.UserId) -> Option<str> {
+        std.sync.Shared.with_mutex(known) { mut members =>
+            if members.servers.get_view(guild) is .Some(server) { server.names.lookup(user) } else { .None }
+        }
+    }
+
+    fn memberships() -> Vec<Membership> {
+        std.sync.Shared.with_mutex(known) { mut members =>
+            [Membership { guild, my_roles: server.my_roles.clone() } for (guild, server) in members.servers.entries()]
+        }
+    }
+}
+
+priv fn KnownMembers.remember(mut x: KnownMembers, event: bloodcord.Event) {
+    match event {
+        .Ready(ready) => x.me = .Some(ready.user.id),
+        .GuildCreate(created) => {
+            x.servers.insert(created.guild.id, KnownServer {})
+            for member in created.members { x.remember_member(created.guild.id, member) }
+        },
+        .GuildDelete(gone) => { let _ = x.servers.remove(gone.id) },
+        .GuildMembersChunk(chunk) => for member in chunk.members { x.remember_member(chunk.guild_id, member) },
+        .GuildMemberAdd(joined) => x.remember_member(joined.guild_id, joined.guild_member),
+        .GuildMemberUpdate(updated) => x.remember_name(updated.guild_id, updated.user, updated.nick, updated.roles),
+        .GuildMemberRemove(left) => x.change(left.guild_id) { mut server => { let _ = server.names.remove(left.user.id) } },
+        _ => (),
+    }
+}
+
+priv fn KnownMembers.change(mut x: KnownMembers, guild: bloodcord.GuildId, apply: |mut KnownServer| -> ()) {
+    if x.servers.index_of_opt(guild) is .Some(at) { x.servers.with_value_mut(at, apply) }
+}
+
+priv fn KnownMembers.remember_member(mut x: KnownMembers, guild: bloodcord.GuildId, member: bloodcord.GuildMember) {
+    if member.user is .Some(user) { x.remember_name(guild, user, member.nick, member.roles) }
+}
+
+priv fn KnownMembers.remember_name(mut x: KnownMembers, guild: bloodcord.GuildId, user: bloodcord.User, nick: Option<str>, roles: Vec<bloodcord.RoleId>) {
+    let is_me = x.me == .Some(user.id)
+    x.change(guild) { mut server =>
+        server.names.insert(user.id, display_name(user, nick))
+        if is_me { server.my_roles = roles.clone() }
+    }
+}

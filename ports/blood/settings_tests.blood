@@ -1,0 +1,27 @@
+namespace sherp
+
+test "settings override only what the file names" {
+    let settings = Settings.parse("[general]\nguild_ids = [7]\n[snipe]\ntimer = 3\n[starboard]\nemoji = \"a\"\nonphone_emoji = \"b\"\nother_threshold = 9\n[wallofshame]\nban_threshold = 4")?
+    assert settings.guilds == [bloodcord.GuildId { value: 7 }]
+    assert settings.snipe_seconds == 3.0
+    assert settings.starboard.emoji == .Unicode("b") && settings.starboard.threshold == 3 && settings.starboard.other_threshold == .Some(9)
+    assert settings.wall_of_shame.threshold == 4 && settings.wall_of_shame.other_threshold is .None
+}
+
+test "settings that can't work are named" {
+    for (text, name) in [
+        ("[general]\nguild_ids = [-7]", "general.guild_ids"),
+        ("[wallofshame]\nchannel = -1", "wallofshame.channel"),
+        ("[snipe]\ntimer = -3", "snipe.timer"),
+        ("[snipe]\ntimer = nan", "snipe.timer"),
+    ] {
+        let found = try { Settings.parse(text)?; "" } catch { BadSetting { name: setting, .. } => setting, toml.Error { .. } => "toml" }
+        assert found == name
+    }
+}
+
+test "the token can come from a .env file" {
+    let file = "# comment\nexport BOT_TOKEN = \"abc=def\"\nOTHER=1"
+    assert env_file_value(file, "BOT_TOKEN") == "abc=def"
+    assert env_file_value(file, "MISSING") == ""
+}

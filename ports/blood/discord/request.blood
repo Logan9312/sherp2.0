@@ -1,11 +1,11 @@
 namespace sherp
 
-priv enum Source {
+pub enum Source {
     Message(bloodcord.MessageCreateEvent),
     Slash(bloodcord.Interaction),
 }
 
-pub struct Request { source: Source, responded: bool = false }
+pub struct Request { pub source: Source, responded: bool = false }
 
 pub fn Request.from_message(event: bloodcord.MessageCreateEvent) -> Request { Request { source: .Message(event.clone()) } }
 

@@ -1,0 +1,30 @@
+namespace sherp
+
+test "board changes keep the order Discord sent them in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, MembersInMemory, MessagesInMemory, FakeGateway([
+        ("MESSAGE_REACTION_ADD", star(4, 20)),
+        ("MESSAGE_REACTION_REMOVE_EMOJI", r#"{"channel_id":"2","guild_id":"3","message_id":"20","emoji":{"id":null,"name":"⭐"}}"#),
+        ("MESSAGE_REACTION_REMOVE", r#"{"user_id":"4","channel_id":"2","message_id":"20","guild_id":"3","emoji":{"id":null,"name":"⭐"},"burst":false,"type":0}"#),
+        ("MESSAGE_DELETE_BULK", r#"{"ids":["21","22"],"channel_id":"2","guild_id":"3"}"#),
+        ("MESSAGE_DELETE", r#"{"id":"20","channel_id":"2","guild_id":"3"}"#),
+    ]) } {
+        let boards = std.sync.Channel.new<BoardEvent>(0)
+        defer std.sync.Channel.release(move boards)
+        let sink = std.sync.Channel.new<bloodcord.Event>(0)
+        defer std.sync.Channel.release(move sink)
+        provide { InOrder(boards) } { bloodcord.Gateway.listen([], sink)? }
+        let user = bloodcord.UserId { value: 4 }
+        let queued: Vec<BoardEvent> = []
+        let _ = boards.drain(mut queued)
+        let spot = Spot { guild: GUILD, channel: bloodcord.ChannelId { value: 2 }, message: bloodcord.MessageId { value: 20 } }
+        let emoji = Emoji.Unicode("⭐")
+        assert queued == [
+            BoardEvent.ReactionAdded { spot, emoji: emoji.clone(), user, by_bot: false },
+            .EmojiCleared { spot, emoji: emoji.clone() },
+            .ReactionRemoved { spot, emoji, user },
+            .MessageDeleted(bloodcord.MessageId { value: 21 }),
+            .MessageDeleted(bloodcord.MessageId { value: 22 }),
+            .MessageDeleted(spot.message),
+        ]
+    }
+}
