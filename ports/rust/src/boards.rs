@@ -559,9 +559,8 @@ pub fn rank_scores(mut scores: Vec<Score>, include: Option<u64>) -> Vec<RankedSc
     if let Some(user) = include.filter(|user| !scores.iter().any(|score| score.user == *user)) {
         scores.push(Score { user, points: 0 });
     }
-    scores.sort_unstable_by_key(|score| (Reverse(score.points), score.user));
     let (mut rank, mut previous) = (0, None);
-    scores
+    highest_first(scores)
         .into_iter()
         .enumerate()
         .map(|(index, score)| {
@@ -572,6 +571,30 @@ pub fn rank_scores(mut scores: Vec<Score>, include: Option<u64>) -> Vec<RankedSc
             RankedScore { score, rank }
         })
         .collect()
+}
+
+fn highest_first(mut scores: Vec<Score>) -> Vec<Score> {
+    let keys: Option<Vec<u64>> = scores.iter().enumerate().map(points_and_index).collect();
+    let Some(mut keys) = keys else {
+        scores.sort_unstable_by_key(|score| (Reverse(score.points), score.user));
+        return scores;
+    };
+    keys.sort_unstable();
+    let mut sorted: Vec<Score> = keys
+        .into_iter()
+        .map(|key| scores[key as u32 as usize])
+        .collect();
+    for tie in sorted.chunk_by_mut(|a, b| a.points == b.points) {
+        tie.sort_unstable_by_key(|score| score.user);
+    }
+    sorted
+}
+
+fn points_and_index((index, score): (usize, &Score)) -> Option<u64> {
+    let points_below_max = i64::from(i32::MAX).checked_sub(score.points)?;
+    let high = u32::try_from(points_below_max).ok()?;
+    let low = u32::try_from(index).ok()?;
+    Some(u64::from(high) << 32 | u64::from(low))
 }
 
 fn format_points(points: i64) -> String {
@@ -608,6 +631,45 @@ fn escape_markdown(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ranked(scores: &[(u64, i64)]) -> Vec<(u64, i64, usize)> {
+        let scores = scores
+            .iter()
+            .map(|&(user, points)| Score { user, points })
+            .collect();
+        rank_scores(scores, Some(7))
+            .into_iter()
+            .map(|entry| (entry.score.user, entry.score.points, entry.rank))
+            .collect()
+    }
+
+    #[test]
+    fn ranking_orders_by_points_then_user() {
+        assert_eq!(
+            ranked(&[(9, 2), (4, 5), (3, 2), (u64::MAX, -1)]),
+            [
+                (4, 5, 1),
+                (3, 2, 2),
+                (9, 2, 2),
+                (7, 0, 4),
+                (u64::MAX, -1, 5)
+            ]
+        );
+    }
+
+    #[test]
+    fn ranking_handles_extreme_points() {
+        assert_eq!(
+            ranked(&[(9, 2), (5, i64::MIN), (4, i64::MAX), (3, 2)]),
+            [
+                (4, i64::MAX, 1),
+                (3, 2, 2),
+                (9, 2, 2),
+                (7, 0, 4),
+                (5, i64::MIN, 5)
+            ]
+        );
+    }
 
     #[test]
     fn reaction_clear_by_emoji_has_no_user_or_burst_fields() -> Result<()> {

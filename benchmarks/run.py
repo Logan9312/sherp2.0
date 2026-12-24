@@ -208,14 +208,8 @@ def main():
         )
     if "Rust" in commands and not args.skip_build:
         subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--manifest-path",
-                "ports/rust/Cargo.toml",
-            ],
+            ["cargo", "build", "--release", "--locked"],
+            cwd=ROOT / "ports/rust",
             check=True,
         )
     versions = {"Python": platform.python_version()}

@@ -3,7 +3,7 @@
 Run from the repository root with Rust 1.95 or later and a C compiler for SQLite.
 
 ```sh
-cargo build --release --locked --manifest-path ports/rust/Cargo.toml
+(cd ports/rust && cargo build --release --locked)
 ./ports/rust/target/release/sherp-rust
 ```
 
@@ -22,6 +22,12 @@ slash commands in the global scope.
 Rust loads the course catalog on the first course lookup. On-disk SQLite
 uses write-ahead logging with full commit durability. Use the SQLite backup
 API to copy the database while the bot is running.
+
+Build from `ports/rust` so Cargo picks up `.cargo/config.toml`. On x86-64 it
+targets CPUs with AVX2, such as Intel Haswell or AMD Zen and later.
+
+The store turns on SQLite's `ENABLE_QPSG` setting. Without it, SQLite 3.54
+recompiles cached statements every time rusqlite clears their values.
 
 To compare with Python on Linux, install GNU time and run the offline workloads.
 
