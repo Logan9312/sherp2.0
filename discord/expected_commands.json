@@ -1,6 +1,11 @@
 {
   "guild": [
     {
+      "name": "ping",
+      "description": "Show how fast Sherp responds.",
+      "type": 1
+    },
+    {
       "name": "pasta",
       "description": "Send a random copypasta.",
       "type": 1

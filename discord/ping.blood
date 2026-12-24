@@ -1,0 +1,25 @@
+namespace sherp
+
+pub fn add_ping(mut on: SharedCommands) needs { bloodcord.Rest, std.sys.Clock } fails { bloodcord.ApiError } {
+    on.route(SharedCommand { name: "ping", description: "Show how fast Sherp responds.", audience: .ConfiguredServers }) { mut request => answer_ping(request)? }
+}
+
+pub fn answer_ping(request: Request) needs { bloodcord.Rest, std.sys.Clock } fails { bloodcord.ApiError } {
+    let first = bloodcord.MessageCreate { content: "Pong!" }
+    let started = std.sys.Clock.now()
+    match request.source {
+        .Message(event) => {
+            let sent = event.message.respond(first)?
+            let _ = bloodcord.update_message(sent.channel_id, sent.id, timed_pong(started))?
+        },
+        .Slash(interaction) => {
+            interaction.respond(first)?
+            let _ = interaction.edit_reply(timed_pong(started))?
+        },
+    }
+}
+
+priv fn timed_pong(started: u64) -> bloodcord.MessageEdit needs { std.sys.Clock } {
+    let milliseconds = (std.sys.Clock.now() - started + 500000) / 1000000
+    bloodcord.MessageEdit { content: .Set("Pong! **$milliseconds ms**") }
+}

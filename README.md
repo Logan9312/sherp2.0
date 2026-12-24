@@ -10,7 +10,7 @@ View [Sherp's public Railway project](https://railway.com/project/c739b9d3-448c-
 - `/kattis` picks random Kattis problems by difficulty or category and links the ranklist, contests, and book sheet. Credit: @GurveerSohal.
 - Starboard and wall of shame repost messages that pass reaction thresholds and update the [leaderboards](#leaderboards). Credit: @ArtDynasty13.
 - `/snipe` and `?snipe` show messages and attachments deleted within the last 10 seconds.
-- Static shortcuts from `data/commands.json` and random copypastas from `data/copypasta.json` work with `?` or `/`. Misc commands include `/8ball`, `/ship`, `/sherpmail`, and server photo commands. Slash commands credit: @DhanrajHira.
+- Static shortcuts from `data/commands.json` and random copypastas from `data/copypasta.json` work with `?` or `/`. `/ping` shows how fast the bot responds. Misc commands include `/8ball`, `/ship`, `/sherpmail`, and server photo commands. Slash commands credit: @DhanrajHira.
 
 ## Leaderboards
 
