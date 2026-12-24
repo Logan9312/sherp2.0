@@ -6,7 +6,5 @@ pub fn publish_commands() needs { bloodcord.Rest, bloodcord.Handler, std.Log } f
 }
 
 priv fn replace_commands(commands: Vec<bloodcord.ApplicationCommandCreate>) needs { bloodcord.Rest } fails { bloodcord.ApiError } {
-    let application = bloodcord.get_my_application()?.id
-    let _ = bloodcord.bulk_set_application_commands(application, commands)?
-    for guild in bloodcord.list_my_guilds()? { let _ = bloodcord.bulk_set_guild_application_commands(application, guild.id, [])? }
+    let _ = bloodcord.bulk_set_application_commands(bloodcord.get_my_application()?.id, commands)?
 }
