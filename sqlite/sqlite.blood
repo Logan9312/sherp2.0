@@ -5,7 +5,6 @@ pub shareable extern service Native {
     priv fn close(db: u64) -> i32 = "sqlite3_close_v2";
     priv fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout";
     priv fn error_message(db: u64) -> std.ffi.CStr = "sqlite3_errmsg";
-    priv fn library_version() -> std.ffi.CStr = "sqlite3_libversion";
     priv fn prepare(db: u64, sql: std.ffi.CStr, bytes: i32, flags: u32, mut statement: u64, tail: u64) -> i32 = "sqlite3_prepare_v3";
     priv fn finalize(statement: u64) -> i32 = "sqlite3_finalize";
     priv fn reset(statement: u64) -> i32 = "sqlite3_reset";
@@ -54,8 +53,6 @@ pub fn Columns.text(x: Columns, column: u64) -> str fails { Error } {
 pub fn mismatch(column: u64, expected: str) -> Error { Error { code: MISMATCH, message: "column ${column + 1} should hold $expected" } }
 
 pub linear struct Database { priv handle: u64, priv statements: Map<str, u64> }
-
-pub fn version() -> str needs { Native } { Native.library_version().to_str() ?? "" }
 
 pub fn Database.open(path: str) -> Database needs { Native } fails { Error } {
     let handle: u64 = 0

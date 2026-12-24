@@ -7,6 +7,15 @@ priv layer Unreachable: bloodcord.Rest {
     fn send(_request: bloodcord.Request) -> str fails { bloodcord.ApiError } { fail .Transport { detail: "offline" } }
 }
 
+priv layer NoScores: Scores { fn scores(_board: BoardKind, _guild: bloodcord.GuildId) -> Vec<Score> { [] } }
+
+priv layer NoServers: bloodcord.Gateway {
+    fn listen(_handled_events: Vec<str>, _sink: std.sync.Channel<bloodcord.Event>) fails { bloodcord.GatewayError } { () }
+    fn send_command(_command: bloodcord.GatewayCommand) { () }
+}
+
+priv fn names(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Vec<str> { [command.name.clone() for command in commands] }
+
 priv fn test_sherp() -> Sherp { Sherp { settings: test_settings(), content: test_content() } }
 
 priv fn named(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Map<str, bloodcord.ApplicationCommandCreate> {
@@ -15,9 +24,9 @@ priv fn named(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Map<str, blo
     found
 }
 
-test "the slash commands match the ones the Python bot registers" {
+test "the slash commands keep their registered names, descriptions and options" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoCourses, MembersInMemory, MessagesInMemory, RecentSnipes, NoDownloads, NoScores, PostsInMemory, NoServers, bloodcord.Cached, SavedLeaderboards(test_settings().boards()), Bot(test_sherp()) } {
-        let expected = read_json<Manifest>("../shared/commands.json")?
+        let expected = read_json<Manifest>("discord/expected_commands.json")?
         let ours = test_sherp().sorted_commands()?
         let guild = named(ours.configured_servers)
         for command in named(expected.guild).values_view() { assert guild.lookup(command.name) == .Some(command.clone()) }
