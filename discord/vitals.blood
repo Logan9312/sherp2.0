@@ -35,7 +35,7 @@ priv fn Activity.remember(mut x: Activity, event: bloodcord.Event, now: u64) {
 }
 
 priv fn Activity.remember_arrival(mut x: Activity, id: u64, at: u64) {
-    if x.arrivals.len() == REMEMBERED_ARRIVALS { let _ = try x.arrivals.remove(0) }
+    if x.arrivals.len() == REMEMBERED_ARRIVALS { let _ = x.arrivals.try_remove(0) }
     x.arrivals.push(Arrival { id, at })
 }
 

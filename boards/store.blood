@@ -105,8 +105,7 @@ priv fn Script.commit<P: Parameters>(x: Script<P>, mut db: sqlite.Database, para
     db.transaction { mut tx => x.run(mut tx, parameters)? }?
 }
 
-pub fn open_database(path: str) -> std.sync.Shared<std.sync.Mutex<sqlite.Database>> needs { sqlite.Native, std.sys.Fs } fails { sqlite.Error } {
-    if std.path.parent_view(path) is .Some(folder) { let _ = try std.sys.Fs.make_dir_all(folder) }
+pub fn open_database(path: str) -> std.sync.Shared<std.sync.Mutex<sqlite.Database>> needs { sqlite.Native } fails { sqlite.Error } {
     let db = sqlite.Database.open(path)?
     try { prepare_database(mut db)? } catch {
         err => { sqlite.Database.close(move db); fail err },

@@ -161,10 +161,9 @@ priv fn Board.find_post(x: Board, message: bloodcord.MessageId) -> Option<Post> 
 
 priv fn Board.drop_post(x: Board, message: bloodcord.MessageId) needs { BoardNeeds } fails { bloodcord.ApiError } {
     let .Some(post) = x.find_post(message) else { return }
-    try { bloodcord.delete_message(post.channel, post.id)? } catch {
-        bloodcord.ApiError.Refused { status: 404, .. } => (),
-        err => fail err,
-    }
+    let deleted = try bloodcord.delete_message(post.channel, post.id)
+    let already_gone = deleted is .Err(.Refused { status: 404, .. })
+    if !already_gone { deleted? }
     log_store_error(try Store.delete_post(x.key(message)))
 }
 

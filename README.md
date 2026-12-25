@@ -69,6 +69,6 @@ Board events take turns through one lock, which doesn't keep the order of events
 
 ```bash
 blood check
-blood lint
+blood lint $(git ls-files '*.blood')
 blood test
 ```

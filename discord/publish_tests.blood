@@ -20,7 +20,7 @@ priv fn named(commands: Vec<bloodcord.ApplicationCommandCreate>) -> Map<str, blo
 }
 
 test "the slash commands keep their registered names, descriptions and options" {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoCourses, MembersInMemory, MessagesInMemory, VitalsInMemory, RecentSnipes, NoDownloads, NoScores, PostsInMemory, NoServers, bloodcord.Cached, SavedLeaderboards(test_settings().boards()), Bot(test_sherp()) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, Unreachable, NoCourses, MembersInMemory, MessagesInMemory, VitalsInMemory, RecentSnipes, NoDownloads, NoScores, PostsInMemory, NoServers, bloodcord.Cached(.{}), SavedLeaderboards(test_settings().boards()), Bot(test_sherp()) } {
         let expected = read_json<Vec<bloodcord.ApplicationCommandCreate>>("discord/expected_commands.json")?
         let ours = named(bloodcord.command_definitions()?)
         for command in named(expected).values_view() { assert ours.lookup(command.name) == .Some(command.clone()) }

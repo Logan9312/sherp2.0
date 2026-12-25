@@ -5,7 +5,7 @@ priv struct Item { id: i64, name: str }
 
 impl Row for Item { fn read(columns: Columns) -> Item fails { Error } { Item { id: columns.integer(0)?, name: columns.text(1)? } } }
 
-@derive(Eq, std.Show)
+@derive(Eq, std.Show, Copy)
 priv struct Count { rows: i64 }
 
 impl Row for Count { fn read(columns: Columns) -> Count fails { Error } { Count { rows: columns.integer(0)? } } }

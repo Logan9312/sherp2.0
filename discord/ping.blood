@@ -31,13 +31,13 @@ pub fn answer_ping(mut request: Request, started_at: u64) needs { bloodcord.Rest
         startup_ns: activity.ready_at.map({ move ready => ready - started_at }),
         uptime_ns: answered - started_at,
         events: activity.events,
-        cpu_ticks: cpu_ticks(process_file("stat")),
-        memory_kib: own_memory_kib(process_file("status")),
+        cpu_ticks: process_file("stat").and_then({ move stat => cpu_ticks(stat) }),
+        memory_kib: process_file("status").and_then({ move status => own_memory_kib(status) }),
     }
     request.reply(stats.text())?
 }
 
-priv fn process_file(name: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("/proc/self/$name")? } catch { _ => "" } }
+priv fn process_file(name: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.read_text("/proc/self/$name")).ok() }
 
 pub fn Stats.text(x: Stats) -> str {
     let lines: Vec<str> = []
@@ -62,7 +62,7 @@ pub fn cpu_ticks(stat: str) -> Option<u64> {
     let .Some(name_end) = (try stat.rfind(")")).ok() else { return .None }
     let fields = std.text.split_whitespace(stat[name_end + 1..])
     if fields.len() < 13 { return .None }
-    try { .Some(std.num.parse_u64(fields[11])? + std.num.parse_u64(fields[12])?) } catch { _ => .None }
+    try { .Some(std.num.parse_u64(fields[11])? + std.num.parse_u64(fields[12])?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
 }
 
 priv fn short_time(ns: u64) -> str {
