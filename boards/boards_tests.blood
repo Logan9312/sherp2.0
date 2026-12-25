@@ -131,7 +131,7 @@ test "a member the bot can't DM is told about the slash command" {
 
 test "role-locked and unavailable emojis can't be used" {
     let server = r#"{"id":"3","name":"Test","icon":null,"splash":null,"discovery_splash":null,"owner_id":"1","afk_channel_id":null,"afk_timeout":300,"verification_level":0,"default_message_notifications":0,"explicit_content_filter":0,"roles":[],"emojis":[{"id":"11","name":"x","roles":[],"available":true},{"id":"12","name":"x","roles":["21"],"available":true},{"id":"13","name":"x","roles":["22"],"available":true},{"id":"14","name":"x","roles":[],"available":false}],"features":[],"mfa_level":0,"application_id":null,"system_channel_id":null,"system_channel_flags":0,"rules_channel_id":null,"vanity_url_code":null,"description":null,"banner":null,"premium_tier":0,"preferred_locale":"en-US","public_updates_channel_id":null,"nsfw":false,"nsfw_level":0,"premium_progress_bar_enabled":false,"safety_alerts_channel_id":null,"joined_at":"2026-01-01T00:00:00Z","large":false,"member_count":1,"voice_states":[],"members":[],"channels":[],"threads":[],"presences":[],"stage_instances":[],"guild_scheduled_events":[],"soundboard_sounds":[]}"#
-    provide { std.sys.Host, std.tasks.PoolTasks, OnlyMembership, FakeGateway([("GUILD_CREATE", server.clone())]) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, OnlyMembership, FakeGateway([("GUILD_CREATE", server)]) } {
         provide { bloodcord.Cached(.{}) } {
             let sink = std.sync.Channel.new<bloodcord.Event>(0)
             defer std.sync.Channel.release(move sink)
@@ -164,6 +164,7 @@ priv fn star_lookup(user: u64, type: i64) -> str {
     "Method.Get /channels/2/messages/20/reactions/%E2%AD%90?after=${user - 1}&limit=1&type=$type"
 }
 
+@derive(Copy)
 priv enum StarEvent { Added, Removed, EmojiCleared, AllCleared }
 
 priv fn StarEvent.name(x: StarEvent) -> str {

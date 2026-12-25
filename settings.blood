@@ -11,6 +11,7 @@ pub struct Settings {
 
 pub type SnipeSeconds = f64 where self >= 0.0 && self <= 86400.0
 
+@derive(Copy)
 priv struct SnipeTimer { seconds: SnipeSeconds }
 
 impl config.Value for SnipeTimer {

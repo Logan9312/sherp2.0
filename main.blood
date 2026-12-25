@@ -26,6 +26,10 @@ pub fn main() fails {
 }
 
 priv fn open_saved_boards(path: str) -> Option<std.sync.Shared<std.sync.Mutex<sqlite.Database>>> needs { sqlite.Native, std.sys.Fs, std.Log } {
+    if std.path.parent_view(path) is .Some(folder) && (try std.sys.Fs.make_dir_all(folder)) is .Err(err) {
+        std.Log.error("couldn't make the board database folder: $err")
+        return .None
+    }
     try { .Some(open_database(path)?) } catch {
         err => {
             std.Log.error("couldn't open the board database: $err")
