@@ -3,7 +3,7 @@ Package {
     entry: "sherp.main"
     ffi: Ffi {}
     deps: [
-        Dep { name: "bloodcord", source: .Git { url: "https://github.com/Logan9312/Bloodcord", rev: "e076053c2d2039029ffb018741c233b1ef81c62e" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bloodcord", source: .Git { url: "https://github.com/Logan9312/Bloodcord", rev: "acca75d88dfc45b4b5e0365630eff9a485f0c1c3" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sqlite", source: .Path { path: "sqlite" }, allow_ffi: true }
         Dep { name: "config", source: .Blood, caps: [.Env, .Fs] }

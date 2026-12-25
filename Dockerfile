@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 FROM debian:trixie-slim AS build
 
 RUN apt-get update \

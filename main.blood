@@ -8,9 +8,10 @@ pub fn main() fails {
     provide { bloodcord.Host, sqlite.Native } {
         let started_at = std.sys.Clock.now()
         let sherp = Sherp { settings: Settings.load()?, content: Content.load()?, started_at }
-        let config = bloodcord.Config { token: load_token()?, intents: [.GuildMembers, .MessageContent] }
+        let bot = bloodcord.bot(load_token()?, .{ intents: [.GuildMembers, .MessageContent] })
+        defer bot.close()
         provide {
-            bloodcord.Live(config), http.Client.Reactor(http.ClientReactorConfig { idle_pool_timeout_ms: KEEP_CONNECTIONS_MS }), bloodcord.Cached, InOrder, MembersInMemory, MessagesInMemory, VitalsInMemory,
+            bloodcord.Live(bot), http.Client.Reactor(http.ClientReactorConfig { idle_pool_timeout_ms: KEEP_CONNECTIONS_MS }), bloodcord.Cached(.{}), InOrder, MembersInMemory, MessagesInMemory, VitalsInMemory,
             CoursesOnDemand(COURSE_FILE.clone()), RecentSnipes, HttpDownloads,
         } {
             match move open_saved_boards(sherp.settings.database) {
