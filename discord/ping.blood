@@ -2,7 +2,6 @@ namespace sherp
 
 priv const NS_PER_MS: u64 = 1000000
 priv const CPU_TICKS_PER_SECOND: u64 = 100
-priv const PYTHON_MEMORY_MIB: u64 = 108
 
 @derive(Eq, std.Show)
 pub struct Stats {
@@ -33,7 +32,7 @@ pub fn answer_ping(mut request: Request, started_at: u64) needs { bloodcord.Rest
         uptime_ns: answered - started_at,
         events: activity.events,
         cpu_ticks: cpu_ticks(process_file("stat")),
-        memory_kib: resident_kib(process_file("status")),
+        memory_kib: own_memory_kib(process_file("status")),
     }
     request.reply(stats.text())?
 }
@@ -48,13 +47,13 @@ pub fn Stats.text(x: Stats) -> str {
     lines.push("**Uptime:** ${uptime_text(x.uptime_ns / 1000000000)}")
     lines.push("**Events handled:** ${x.events}")
     if x.cpu_ticks is .Some(ticks) { lines.push("**CPU used:** ${short_time(ticks * 1000 / CPU_TICKS_PER_SECOND * NS_PER_MS)}") }
-    if x.memory_kib is .Some(kib) { lines.push("**Memory:** ${(kib + 512) / 1024} MiB (Python used $PYTHON_MEMORY_MIB)") }
+    if x.memory_kib is .Some(kib) { lines.push("**Memory:** ${(kib + 512) / 1024} MiB") }
     std.text.join(lines, "\n")
 }
 
-pub fn resident_kib(status: str) -> Option<u64> {
+pub fn own_memory_kib(status: str) -> Option<u64> {
     for line in status.lines() {
-        if line.starts_with("VmRSS:") { return try std.num.parse_u64(std.text.split_whitespace(line)[1]) }
+        if line.starts_with("RssAnon:") { return try std.num.parse_u64(std.text.split_whitespace(line)[1]) }
     }
     .None
 }

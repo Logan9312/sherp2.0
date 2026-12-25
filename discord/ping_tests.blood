@@ -45,7 +45,7 @@ test "ping times itself and Discord, and sends its stats once" {
 
 test "ping's stats fit the size of each number, and leave out what isn't known" {
     let stats = Stats { sherp_ns: .Some(41600), discord_ns: 84400000, startup_ns: .Some(1290000000), uptime_ns: 183900000000000, events: 5120, cpu_ticks: .Some(730), memory_kib: .Some(13032) }
-    assert stats.text() == "**Sherp:** 42 µs\n**Discord round trip:** 84 ms\n**Started in:** 1.2 s\n**Uptime:** 2d 3h 5m\n**Events handled:** 5120\n**CPU used:** 7.3 s\n**Memory:** 13 MiB (Python used 108)"
+    assert stats.text() == "**Sherp:** 42 µs\n**Discord round trip:** 84 ms\n**Started in:** 1.2 s\n**Uptime:** 2d 3h 5m\n**Events handled:** 5120\n**CPU used:** 7.3 s\n**Memory:** 13 MiB"
     let unknown = Stats { sherp_ns: .None, startup_ns: .None, cpu_ticks: .None, memory_kib: .None, ..stats }
     assert unknown.text() == "**Discord round trip:** 84 ms\n**Uptime:** 2d 3h 5m\n**Events handled:** 5120"
 }
@@ -55,9 +55,9 @@ test "uptime uses its largest units" {
 }
 
 test "memory and processor time come from Linux's process files" {
-    assert resident_kib("Name:\tsherp\nVmHWM:\t   20000 kB\nVmRSS:\t   13032 kB\n") == .Some(13032)
+    assert own_memory_kib("Name:\tsherp\nVmRSS:\t   20000 kB\nRssAnon:\t   13032 kB\n") == .Some(13032)
     assert cpu_ticks("7 (a ) b) S 1 7 7 0 -1 4194560 900 0 3 0 41 9 0 0 20 0 5 0 100 200 300") == .Some(50)
-    assert resident_kib("") == .None && cpu_ticks("") == .None
+    assert own_memory_kib("") == .None && cpu_ticks("") == .None
 }
 
 test "only the newest arrivals are remembered" {
